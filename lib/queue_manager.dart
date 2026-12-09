@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'background.dart';
+import 'settings.dart' show Sfx;
 import 'translator.dart';
 
 enum QStatus { waiting, running, done, error }
@@ -194,6 +195,7 @@ class QueueManager extends ChangeNotifier {
         final cur = next;
         cur.status = QStatus.running;
         cur.error = null;
+        Sfx.play('tr_start');
         await _save();
         notifyListeners();
 
@@ -225,6 +227,7 @@ class QueueManager extends ChangeNotifier {
           } else {
             cur.status = QStatus.done;
             if (cur.total > 0) cur.done = cur.total;
+            Sfx.play('tr_end');
           }
         } on TranslateException catch (e) {
           if (_fatal(e.message)) {

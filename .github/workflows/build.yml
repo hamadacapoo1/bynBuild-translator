@@ -42,6 +42,7 @@ jobs:
         run: python3 native/tools/patch_background.py
       - name: Copy custom native code
         run: |
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26 android/app/src/main/res/mipmap-anydpi
           if [ -d native/android ]; then cp -r native/android/. android/; fi
       - name: Set app version (build number always increases)
         run: |

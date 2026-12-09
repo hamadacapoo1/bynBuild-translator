@@ -8,20 +8,24 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_lock.dart';
+import 'app_menu.dart';
 import 'background.dart';
 import 'browser_page.dart';
 import 'history.dart';
 import 'instagram.dart';
 import 'link_download.dart';
 import 'player_page.dart';
+import 'settings.dart';
 import 'queue_manager.dart';
 import 'queue_page.dart';
 import 'translator.dart';
 import 'updater.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
+  await AppSettings.I.load();
   runApp(const App());
 }
 
@@ -30,22 +34,26 @@ class App extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'مترجم الفيديو',
-      debugShowCheckedModeBanner: false,
-      locale: const Locale('ar'),
-      supportedLocales: const [Locale('ar')],
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFE53935), brightness: Brightness.dark),
-        scaffoldBackgroundColor: const Color(0xFF0D0E1A),
+    return ListenableBuilder(
+      listenable: AppSettings.I,
+      builder: (context, _) => MaterialApp(
+        title: tr('مترجم الفيديو', 'Video Translator'),
+        debugShowCheckedModeBanner: false,
+        locale: AppSettings.I.locale,
+        supportedLocales: const [Locale('ar'), Locale('en')],
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        theme: ThemeData(
+          useMaterial3: true,
+          colorScheme: ColorScheme.fromSeed(seedColor: kPrimary, brightness: Brightness.dark),
+          scaffoldBackgroundColor: const Color(0xFF0D0E1A),
+        ),
+        builder: (context, child) => LockGate(child: child ?? const SizedBox()),
+        home: const HomePage(),
       ),
-      home: const HomePage(),
     );
   }
 }
@@ -76,10 +84,16 @@ class _HomePageState extends State<HomePage> {
   bool _igPrompted = false; // سؤال تسجيل الدخول يظهر مرة واحدة لكل رابط إنستجرام
   final Map<String, String> _referers = {};
   static const _shareCh = MethodChannel('share_intent');
+  final GlobalKey<ScaffoldState> _sk = GlobalKey<ScaffoldState>();
+
+  void _onSettings() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
+    AppSettings.I.addListener(_onSettings);
     _load();
     QueueManager.I.load();
     // رابط يصل أثناء فتح التطبيق (مشاركة من تطبيق آخر)
@@ -127,24 +141,24 @@ class _HomePageState extends State<HomePage> {
         context: context,
         barrierDismissible: false,
         builder: (ctx) => AlertDialog(
-          title: const Text('صلاحيات التطبيق'),
+          title: Text(tr('صلاحيات التطبيق', 'App permissions')),
           content: SingleChildScrollView(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('لكي يعمل التطبيق بشكل كامل يحتاج الصلاحيات التالية:', style: TextStyle(height: 1.5)),
+              Text(tr('لكي يعمل التطبيق بشكل كامل يحتاج الصلاحيات التالية:', 'For the app to work fully it needs these permissions:'), style: TextStyle(height: 1.5)),
               const SizedBox(height: 14),
-              if (needNotif) row(Icons.notifications_active_outlined, 'الإشعارات: لعرض تقدم الترجمة والتحميل.'),
+              if (needNotif) row(Icons.notifications_active_outlined, tr('الإشعارات: لعرض تقدم الترجمة والتحميل.', 'Notifications: to show translation and download progress.')),
               if (needBat)
                 row(Icons.battery_charging_full_rounded,
-                    'تجاوز تحسين البطارية: ليكمل الترجمة والتحميل في الخلفية دون أن يوقفه النظام.'),
-              if (needInst) row(Icons.system_update_alt_rounded, 'تثبيت التطبيقات: لتثبيت التحديثات الجديدة.'),
+                    tr('تجاوز تحسين البطارية: ليكمل الترجمة والتحميل في الخلفية دون أن يوقفه النظام.', 'Battery optimization bypass: so translation and downloads continue in the background.')),
+              if (needInst) row(Icons.system_update_alt_rounded, tr('تثبيت التطبيقات: لتثبيت التحديثات الجديدة.', 'Install apps: to install new updates.')),
               const SizedBox(height: 4),
-              const Text('ستظهر لك نوافذ النظام تباعًا؛ اضغط "سماح" في كل واحدة.',
+              Text(tr('ستظهر لك نوافذ النظام تباعًا؛ اضغط "سماح" في كل واحدة.', 'System dialogs will appear one by one; tap "Allow" on each.'),
                   style: TextStyle(color: Colors.white60, fontSize: 12.5, height: 1.5)),
             ]),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('لاحقًا')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('متابعة')),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('لاحقًا', 'Later'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('متابعة', 'Continue'))),
           ],
         ),
       );
@@ -161,12 +175,12 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     final m = RegExp(r'https?://[^\s]+', caseSensitive: false).firstMatch(raw ?? '');
     if (m == null) {
-      _snack('لم أجد رابطًا في المحتوى المشارَك.');
+      _snack(tr('لم أجد رابطًا في المحتوى المشارَك.', 'No link found in the shared content.'));
       return;
     }
     final url = m.group(0)!.replaceAll(RegExp(r'[)\]}>.,;!؟،"\x27]+$'), '');
     if (_downloading) {
-      _snack('انتظر انتهاء التحميل الحالي ثم شارك الرابط مرة أخرى.');
+      _snack(tr('انتظر انتهاء التحميل الحالي ثم شارك الرابط مرة أخرى.', 'Wait for the current download to finish, then share the link again.'));
       return;
     }
     Navigator.of(context).popUntil((r) => r.isFirst); // العودة للشاشة الرئيسية
@@ -176,7 +190,7 @@ class _HomePageState extends State<HomePage> {
       _options = [];
       _igPrompted = false;
     });
-    _snack('تم استلام الرابط ✓ اختر الإجراء المناسب.');
+    _snack(tr('تم استلام الرابط ✓ اختر الإجراء المناسب.', 'Link received ✓ choose an action.'));
     await _onLinkChanged(url);
   }
 
@@ -204,7 +218,7 @@ class _HomePageState extends State<HomePage> {
       final f = r?.files.single;
       if (f?.path != null) await _open(f!.path!, f.name);
     } catch (e) {
-      _snack('تعذّر فتح الملف: $e');
+      _snack(tr('تعذّر فتح الملف: $e', 'Could not open file: $e'));
     } finally {
       if (mounted) setState(() => _picking = false);
     }
@@ -213,6 +227,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _cancelDl = true;
+    AppSettings.I.removeListener(_onSettings);
     _shareCh.setMethodCallHandler(null);
     _linkCtrl.dispose();
     _directCtrl.dispose();
@@ -241,7 +256,7 @@ class _HomePageState extends State<HomePage> {
       // أول ما يوضع رابط إنستجرام وهو غير مسجّل الدخول: نفتح تسجيل الدخول مباشرة
       if (!ok && !_igPrompted && _fullIgLink(v)) {
         _igPrompted = true;
-        if (await _askLogin('لتحميل الفيديو من إنستجرام يُفضّل تسجيل الدخول.')) {
+        if (await _askLogin(tr('لتحميل الفيديو من إنستجرام يُفضّل تسجيل الدخول.', 'Logging in is recommended to download from Instagram.'))) {
           await _loginInstagram();
         }
       }
@@ -257,13 +272,13 @@ class _HomePageState extends State<HomePage> {
     );
     if (ok == true && mounted) {
       setState(() => _igLogged = true);
-      _snack('تم تسجيل الدخول إلى إنستجرام ✓');
+      _snack(tr('تم تسجيل الدخول إلى إنستجرام ✓', 'Logged in to Instagram ✓'));
     }
     return ok == true;
   }
 
   Future<void> _logoutInstagram() async {
-    if (!await _confirm('تسجيل الخروج من إنستجرام؟')) return;
+    if (!await _confirm(tr('تسجيل الخروج من إنستجرام؟', 'Log out of Instagram?'))) return;
     await InstagramAuth.logout();
     if (mounted) setState(() => _igLogged = false);
   }
@@ -272,11 +287,11 @@ class _HomePageState extends State<HomePage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('تسجيل الدخول مطلوب'),
-        content: Text('$msg\nسجّل الدخول بحسابك مرة واحدة وسيتذكّره التطبيق.'),
+        title: Text(tr('تسجيل الدخول مطلوب', 'Login required')),
+        content: Text(tr('$msg\nسجّل الدخول بحسابك مرة واحدة وسيتذكّره التطبيق.', '$msg\nLog in once and the app will remember you.')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تسجيل الدخول')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('إلغاء', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('تسجيل الدخول', 'Log in'))),
         ],
       ),
     );
@@ -296,12 +311,12 @@ class _HomePageState extends State<HomePage> {
             size: 20, color: _igLogged ? const Color(0xFF4ADE80) : Colors.white60),
         const SizedBox(width: 10),
         Expanded(
-          child: Text(_igLogged ? 'مسجّل الدخول في إنستجرام' : 'غير مسجّل الدخول في إنستجرام',
+          child: Text(_igLogged ? tr('مسجّل الدخول في إنستجرام', 'Logged in to Instagram') : tr('غير مسجّل الدخول في إنستجرام', 'Not logged in to Instagram'),
               style: const TextStyle(fontSize: 13)),
         ),
         TextButton(
           onPressed: _igLogged ? _logoutInstagram : _loginInstagram,
-          child: Text(_igLogged ? 'تسجيل خروج' : 'تسجيل الدخول'),
+          child: Text(_igLogged ? tr('تسجيل خروج', 'Log out') : tr('تسجيل الدخول', 'Log in')),
         ),
       ]),
     );
@@ -318,7 +333,7 @@ class _HomePageState extends State<HomePage> {
     }
     final text = direct.isNotEmpty ? direct : _linkCtrl.text.trim();
     if (text.isEmpty) {
-      _snack('الصق رابط الفيديو أولًا.');
+      _snack(tr('الصق رابط الفيديو أولًا.', 'Paste the video link first.'));
       return;
     }
     FocusScope.of(context).unfocus();
@@ -328,9 +343,10 @@ class _HomePageState extends State<HomePage> {
       _dlProgress = null;
     });
     Downloaded? r;
+    Sfx.play('dl_start');
     try {
       void prog(double? p) {
-        Bg.update('dl', 'جارٍ تحميل الفيديو', _titles[text] ?? text, pct: p == null ? null : (p * 100).round());
+        Bg.update('dl', tr('جارٍ تحميل الفيديو', 'Downloading video'), _titles[text] ?? text, pct: p == null ? null : (p * 100).round());
         if (mounted) setState(() => _dlProgress = p);
       }
 
@@ -347,7 +363,7 @@ class _HomePageState extends State<HomePage> {
           // فشلت هذه الجودة (يوتيوب يرفض/يوقف الإرسال): نجرّب النسخة الجاهزة (صوت وصورة معًا)
           final page = _referers[text] ?? _linkCtrl.text.trim();
           if (_cancelDl || !mounted || page.isEmpty) rethrow;
-          _snack('${e.message}\nجارٍ المحاولة بجودة أقل…');
+          _snack(tr('${e.message}\nجارٍ المحاولة بجودة أقل…', '${e.message}\nRetrying with lower quality…'));
           setState(() => _dlProgress = null);
           r = await _dl.download(
             page,
@@ -367,10 +383,11 @@ class _HomePageState extends State<HomePage> {
     } on TranslateException catch (e) {
       _snack(e.message);
     } catch (e) {
-      _snack('تعذّر تحميل الفيديو: $e');
+      _snack(tr('تعذّر تحميل الفيديو: $e', 'Could not download the video: $e'));
     }
     await Bg.end('dl');
-    if (r != null) Bg.done('اكتمل تحميل الفيديو', r.name);
+    if (r != null) Sfx.play('dl_end');
+    if (r != null) Bg.done(tr('اكتمل تحميل الفيديو', 'Video download complete'), r.name);
     if (mounted) setState(() => _downloading = false);
     if (r != null && mounted) {
       if (saveOnly) {
@@ -379,11 +396,11 @@ class _HomePageState extends State<HomePage> {
           try {
             await File(r.path).delete(); // النسخة المؤقتة لم تعد لازمة
           } catch (_) {}
-          _snack('تم حفظ الفيديو في: $where');
+          _snack(tr('تم حفظ الفيديو في: $where', 'Video saved to: $where'));
         } on TranslateException catch (e) {
           _snack(e.message);
         } catch (e) {
-          _snack('تعذّر حفظ الفيديو: $e');
+          _snack(tr('تعذّر حفظ الفيديو: $e', 'Could not save the video: $e'));
         }
       } else if (toQueue) {
         _linkCtrl.clear();
@@ -391,7 +408,7 @@ class _HomePageState extends State<HomePage> {
         _directCtrl.clear();
         setState(() => _options = []);
         final n = await QueueManager.I.add([(path: r.path, name: r.name)], _lang);
-        _snack(n > 0 ? 'أُضيف الفيديو لطابور الترجمة ✓' : 'هذا الفيديو موجود في الطابور بالفعل.');
+        _snack(n > 0 ? tr('أُضيف الفيديو لطابور الترجمة ✓', 'Video added to the translation queue ✓') : tr('هذا الفيديو موجود في الطابور بالفعل.', 'This video is already in the queue.'));
       } else {
         _linkCtrl.clear();
         _igPrompted = false;
@@ -405,7 +422,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _extract() async {
     final text = _linkCtrl.text.trim();
     if (text.isEmpty) {
-      _snack('الصق رابط الصفحة أولًا.');
+      _snack(tr('الصق رابط الصفحة أولًا.', 'Paste the page link first.'));
       return;
     }
     FocusScope.of(context).unfocus();
@@ -427,8 +444,8 @@ class _HomePageState extends State<HomePage> {
         if (r.options.length == 1) _directCtrl.text = r.options.first.url;
       });
       _snack(r.options.length == 1
-          ? 'تم استخراج الرابط المباشر ✓'
-          : 'وجدت ${r.options.length} جودات، اختر واحدة من التبويبات.');
+          ? tr('تم استخراج الرابط المباشر ✓', 'Direct link extracted ✓')
+          : tr('وجدت ${r.options.length} جودات، اختر واحدة من التبويبات.', 'Found ${r.options.length} qualities, pick one from the tabs.'));
     } on LoginRequiredException catch (e) {
       if (mounted) setState(() => _extracting = false);
       if (mounted && await _askLogin(e.message) && await _loginInstagram()) {
@@ -438,7 +455,7 @@ class _HomePageState extends State<HomePage> {
     } on TranslateException catch (e) {
       _snack(e.message);
     } catch (e) {
-      _snack('تعذّر قراءة الصفحة: $e');
+      _snack(tr('تعذّر قراءة الصفحة: $e', 'Could not read the page: $e'));
     }
     if (mounted) setState(() => _extracting = false);
   }
@@ -452,7 +469,7 @@ class _HomePageState extends State<HomePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('الجودات المتاحة (${_options.length}):',
+        Text(tr('الجودات المتاحة (${_options.length}):', 'Available qualities (${_options.length}):'),
             style: const TextStyle(fontSize: 13, color: Colors.white70)),
         const SizedBox(height: 8),
         SingleChildScrollView(
@@ -487,7 +504,7 @@ class _HomePageState extends State<HomePage> {
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(24),
         color: Colors.white.withValues(alpha: 0.06),
-        border: Border.all(color: const Color(0x33FF8A80)),
+        border: Border.all(color: kLight.withValues(alpha: 0.2)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -496,16 +513,16 @@ class _HomePageState extends State<HomePage> {
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                  color: const Color(0xFFE53935).withValues(alpha: 0.25), shape: BoxShape.circle),
-              child: const Icon(Icons.link_rounded, color: Color(0xFFFF8A80)),
+                  color: kPrimary.withValues(alpha: 0.25), shape: BoxShape.circle),
+              child: Icon(Icons.link_rounded, color: kLight),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('ترجمة فيديو من رابط', style: t.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-                  Text('يوتيوب • رابط مباشر • أو صفحة فيها فيديو لاستخراج رابطه',
+                  Text(tr('ترجمة فيديو من رابط', 'Translate a video from a link'), style: t.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+                  Text(tr('يوتيوب • رابط مباشر • أو صفحة فيها فيديو لاستخراج رابطه', 'YouTube • direct link • or a page containing a video'),
                       style: t.bodySmall?.copyWith(color: Colors.white60)),
                 ],
               ),
@@ -526,7 +543,7 @@ class _HomePageState extends State<HomePage> {
               fillColor: Colors.white.withValues(alpha: 0.06),
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
               suffixIcon: IconButton(
-                tooltip: 'لصق',
+                tooltip: tr('لصق', 'Paste'),
                 icon: const Icon(Icons.content_paste_rounded),
                 onPressed: _downloading ? null : _pasteLink,
               ),
@@ -548,8 +565,8 @@ class _HomePageState extends State<HomePage> {
             ]),
             const SizedBox(height: 6),
             Row(children: [
-              const Expanded(child: Text('جارٍ تحميل الفيديو…', style: TextStyle(color: Colors.white70))),
-              TextButton(onPressed: () => setState(() => _cancelDl = true), child: const Text('إلغاء')),
+              Expanded(child: Text(tr('جارٍ تحميل الفيديو…', 'Downloading video…'), style: TextStyle(color: Colors.white70))),
+              TextButton(onPressed: () => setState(() => _cancelDl = true), child: Text(tr('إلغاء', 'Cancel'))),
             ]),
           ] else ...[
             SizedBox(
@@ -559,7 +576,7 @@ class _HomePageState extends State<HomePage> {
                 icon: _extracting
                     ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.travel_explore_rounded),
-                label: Text(_extracting ? 'جارٍ فحص الرابط…' : 'استخراج الرابط المباشر والجودات'),
+                label: Text(_extracting ? tr('جارٍ فحص الرابط…', 'Checking the link…') : tr('استخراج الرابط المباشر والجودات', 'Extract direct link and qualities')),
               ),
             ),
             if (_options.isNotEmpty) ...[
@@ -575,19 +592,19 @@ class _HomePageState extends State<HomePage> {
               maxLines: 2,
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
-                labelText: 'الرابط المباشر',
-                hintText: 'يظهر هنا بعد الاستخراج/اختيار الجودة',
+                labelText: tr('الرابط المباشر', 'Direct link'),
+                hintText: tr('يظهر هنا بعد الاستخراج/اختيار الجودة', 'Appears here after extraction / picking a quality'),
                 filled: true,
                 fillColor: Colors.white.withValues(alpha: 0.06),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
                 suffixIcon: IconButton(
-                  tooltip: 'نسخ',
+                  tooltip: tr('نسخ', 'Copy'),
                   icon: const Icon(Icons.copy_rounded, size: 20),
                   onPressed: () {
                     final v = _directCtrl.text.trim();
                     if (v.isEmpty) return;
                     Clipboard.setData(ClipboardData(text: v));
-                    _snack('تم نسخ الرابط');
+                    _snack(tr('تم نسخ الرابط', 'Link copied'));
                   },
                 ),
               ),
@@ -598,7 +615,7 @@ class _HomePageState extends State<HomePage> {
               child: FilledButton.icon(
                 onPressed: _extracting ? null : _fromLink,
                 icon: const Icon(Icons.download_rounded),
-                label: const Text('حمّل وافتح للترجمة'),
+                label: Text(tr('حمّل وافتح للترجمة', 'Download and open to translate')),
               ),
             ),
             const SizedBox(height: 8),
@@ -607,7 +624,7 @@ class _HomePageState extends State<HomePage> {
               child: OutlinedButton.icon(
                 onPressed: _extracting ? null : () => _fromLink(toQueue: true),
                 icon: const Icon(Icons.playlist_add_rounded),
-                label: const Text('حمّل وأضف لطابور الترجمة'),
+                label: Text(tr('حمّل وأضف لطابور الترجمة', 'Download and add to translation queue')),
               ),
             ),
             const SizedBox(height: 8),
@@ -616,7 +633,7 @@ class _HomePageState extends State<HomePage> {
               child: OutlinedButton.icon(
                 onPressed: _extracting ? null : () => _fromLink(saveOnly: true),
                 icon: const Icon(Icons.save_alt_rounded),
-                label: const Text('تحميل الفيديو بدون ترجمة'),
+                label: Text(tr('تحميل الفيديو بدون ترجمة', 'Download video without translation')),
               ),
             ),
           ],
@@ -627,7 +644,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _openBrowser() async {
     if (_downloading) {
-      _snack('انتظر انتهاء التحميل الحالي أو ألغه أولًا.');
+      _snack(tr('انتظر انتهاء التحميل الحالي أو ألغه أولًا.', 'Wait for the current download to finish or cancel it first.'));
       return;
     }
     final cur = _linkCtrl.text.trim();
@@ -641,7 +658,7 @@ class _HomePageState extends State<HomePage> {
       _options = [];
     });
     _onLinkChanged(url);
-    _snack('تم وضع الرابط في خانة "ترجمة فيديو من رابط" ✓');
+    _snack(tr('تم وضع الرابط في خانة "ترجمة فيديو من رابط" ✓', 'Link placed in the "Translate a video from a link" box ✓'));
   }
 
   Widget _browserCard(TextTheme t) {
@@ -655,27 +672,27 @@ class _HomePageState extends State<HomePage> {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(24),
             color: Colors.white.withValues(alpha: 0.06),
-            border: Border.all(color: const Color(0x33FF8A80)),
+            border: Border.all(color: kLight.withValues(alpha: 0.2)),
           ),
           child: Row(children: [
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                  color: const Color(0xFFE53935).withValues(alpha: 0.25), shape: BoxShape.circle),
-              child: const Icon(Icons.public_rounded, color: Color(0xFFFF8A80)),
+                  color: kPrimary.withValues(alpha: 0.25), shape: BoxShape.circle),
+              child: Icon(Icons.public_rounded, color: kLight),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('متصفح للبحث عن الفيديو', style: t.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-                  Text('افتح أي موقع، وخذ رابط الصفحة اللي فيها الفيديو للتحميل',
+                  Text(tr('متصفح للبحث عن الفيديو', 'Browser to find the video'), style: t.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+                  Text(tr('افتح أي موقع، وخذ رابط الصفحة اللي فيها الفيديو للتحميل', 'Open any site and take the link of the page that has the video'),
                       style: t.bodySmall?.copyWith(color: Colors.white60)),
                 ],
               ),
             ),
-            const Icon(Icons.chevron_left_rounded, color: Colors.white54),
+            Icon(Directionality.of(context) == TextDirection.rtl ? Icons.chevron_left_rounded : Icons.chevron_right_rounded, color: Colors.white54),
           ]),
         ),
       ),
@@ -700,14 +717,14 @@ class _HomePageState extends State<HomePage> {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(24),
             color: Colors.white.withValues(alpha: 0.06),
-            border: Border.all(color: const Color(0x33FF8A80)),
+            border: Border.all(color: kLight.withValues(alpha: 0.2)),
           ),
           child: Row(children: [
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                  color: const Color(0xFFE53935).withValues(alpha: 0.25), shape: BoxShape.circle),
-              child: Icon(icon, color: const Color(0xFFFF8A80)),
+                  color: kPrimary.withValues(alpha: 0.25), shape: BoxShape.circle),
+              child: Icon(icon, color: kLight),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -720,7 +737,7 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             if (badge != null) badge,
-            const Icon(Icons.chevron_left_rounded, color: Colors.white54),
+            Icon(Directionality.of(context) == TextDirection.rtl ? Icons.chevron_left_rounded : Icons.chevron_right_rounded, color: Colors.white54),
           ]),
         ),
       ),
@@ -756,7 +773,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _open(String path, String name) async {
     if (!await File(path).exists()) {
-      _snack('الملف لم يعد موجودًا، اختره من جديد.');
+      _snack(tr('الملف لم يعد موجودًا، اختره من جديد.', 'The file no longer exists, pick it again.'));
       return;
     }
     _recents.removeWhere((m) => m['path'] == path);
@@ -781,8 +798,8 @@ class _HomePageState extends State<HomePage> {
       builder: (ctx) => AlertDialog(
         content: Text(msg),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('مسح')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('إلغاء', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('مسح', 'Delete'))),
         ],
       ),
     );
@@ -799,7 +816,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _removeRecent(Map<String, String> m) async {
-    if (!await _confirm('مسح "${m['name'] ?? ''}" من القائمة؟')) return;
+    if (!await _confirm(tr('مسح "${m['name'] ?? ''}" من القائمة؟', 'Remove "${m['name'] ?? ''}" from the list?'))) return;
     await _deleteCopy(m['path']);
     _recents.remove(m);
     await _prefs?.setStringList('recents', _recents.map(jsonEncode).toList());
@@ -807,7 +824,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _clearRecents() async {
-    if (!await _confirm('مسح كل الفيديوهات من القائمة؟')) return;
+    if (!await _confirm(tr('مسح كل الفيديوهات من القائمة؟', 'Remove all videos from the list?'))) return;
     for (final m in _recents) {
       await _deleteCopy(m['path']);
     }
@@ -819,44 +836,61 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    final menu = AppMenu(
+      lang: _lang,
+      onLang: (l) {
+        setState(() => _lang = l);
+        _prefs?.setString('lang', l.code);
+      },
+      onQueue: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => QueuePage(lang: _lang))),
+      onHistory: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HistoryPage())),
+      onUpdate: () => UpdateChecker.checkAndShow(context),
+    );
     return Scaffold(
+      key: _sk,
+      drawer: rtl ? null : menu,
+      endDrawer: rtl ? menu : null,
       body: Container(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Color(0xFF2E0C12), Color(0xFF0D0E1A)],
+            colors: [kBgTop, Color(0xFF0D0E1A)],
           ),
         ),
         child: SafeArea(
           child: ListView(
             padding: const EdgeInsets.all(20),
             children: [
-              Row(children: [
-                Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    gradient: const LinearGradient(colors: [Color(0xFFE53935), Color(0xFFFF8A80)]),
-                  ),
-                  child: const Icon(Icons.translate_rounded, color: Colors.white),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('مترجم الفيديو', style: t.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-                      Text('ترجمة بالذكاء الاصطناعي (Groq / Gemini)',
-                          style: t.bodySmall?.copyWith(color: Colors.white60)),
-                    ],
-                  ),
-                ),
+              Row(textDirection: TextDirection.ltr, children: [
                 IconButton(
-                  tooltip: 'التحقق من وجود تحديث',
-                  icon: const Icon(Icons.system_update_rounded, color: Colors.white70),
-                  onPressed: () => UpdateChecker.checkAndShow(context),
+                  tooltip: tr('القائمة', 'Menu'),
+                  icon: const Icon(Icons.menu_rounded, size: 28, color: Colors.white),
+                  onPressed: () => rtl ? _sk.currentState?.openEndDrawer() : _sk.currentState?.openDrawer(),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Directionality(
+                    textDirection: Directionality.of(context),
+                    child: Row(children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: Image.asset('assets/icon.png', width: 48, height: 48),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(tr('مترجم الفيديو', 'Video Translator'), style: t.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+                            Text(tr('ترجمة بالذكاء الاصطناعي (Groq / Gemini)', 'AI translation (Groq / Gemini)'),
+                                style: t.bodySmall?.copyWith(color: Colors.white60)),
+                          ],
+                        ),
+                      ),
+                    ]),
+                  ),
                 ),
               ]),
               const SizedBox(height: 28),
@@ -869,12 +903,12 @@ class _HomePageState extends State<HomePage> {
                     padding: const EdgeInsets.all(24),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(28),
-                      gradient: const LinearGradient(
+                      gradient: LinearGradient(
                         begin: Alignment.topRight,
                         end: Alignment.bottomLeft,
-                        colors: [Color(0xFFE53935), Color(0xFFB71C1C)],
+                        colors: [kPrimary, kDark],
                       ),
-                      boxShadow: const [BoxShadow(color: Color(0x55E53935), blurRadius: 30, offset: Offset(0, 12))],
+                      boxShadow: [BoxShadow(color: kPrimary.withValues(alpha: 0.33), blurRadius: 30, offset: Offset(0, 12))],
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -891,10 +925,10 @@ class _HomePageState extends State<HomePage> {
                               : const Icon(Icons.video_library_rounded, size: 28, color: Colors.white),
                         ),
                         const SizedBox(height: 18),
-                        Text(_picking ? 'جارٍ تجهيز الملف…' : 'اختر فيديو من جهازك',
+                        Text(_picking ? tr('جارٍ تجهيز الملف…', 'Preparing the file…') : tr('اختر فيديو من جهازك', 'Pick a video from your device'),
                             style: t.titleLarge?.copyWith(fontWeight: FontWeight.bold, color: Colors.white)),
                         const SizedBox(height: 6),
-                        Text('MP4 • MKV • AVI • MOV • WebM • FLV • TS • 3GP وغيرها',
+                        Text(tr('MP4 • MKV • AVI • MOV • WebM • FLV • TS • 3GP وغيرها', 'MP4 • MKV • AVI • MOV • WebM • FLV • TS • 3GP and more'),
                             style: t.bodySmall?.copyWith(color: Colors.white70)),
                       ],
                     ),
@@ -902,57 +936,19 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
               const SizedBox(height: 16),
-              _linkCard(t),
-              const SizedBox(height: 16),
               _browserCard(t),
               const SizedBox(height: 16),
-              _queueCard(),
-              const SizedBox(height: 16),
-              _navCard(
-                icon: Icons.history_rounded,
-                title: 'السجل والمساحة',
-                subtitle: 'الترجمات المحفوظة، حذفها، وتفريغ الملفات المؤقتة',
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HistoryPage())),
-              ),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.06),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Row(children: [
-                  const Icon(Icons.language_rounded, color: Color(0xFFFF8A80)),
-                  const SizedBox(width: 12),
-                  const Text('الترجمة إلى'),
-                  const Spacer(),
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _lang.code,
-                      dropdownColor: const Color(0xFF1B1B2F),
-                      borderRadius: BorderRadius.circular(16),
-                      items: [
-                        for (final l in kLangs) DropdownMenuItem(value: l.code, child: Text(l.native)),
-                      ],
-                      onChanged: (v) {
-                        if (v == null) return;
-                        setState(() => _lang = kLangs.firstWhere((l) => l.code == v));
-                        _prefs?.setString('lang', v);
-                      },
-                    ),
-                  ),
-                ]),
-              ),
+              _linkCard(t),
               if (_recents.isNotEmpty) ...[
                 const SizedBox(height: 28),
                 Row(children: [
                   Expanded(
-                    child: Text('آخر ما شاهدته', style: t.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+                    child: Text(tr('آخر ما شاهدته', 'Recently watched'), style: t.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
                   ),
                   TextButton.icon(
                     onPressed: _clearRecents,
                     icon: const Icon(Icons.delete_sweep_rounded, size: 20),
-                    label: const Text('مسح الكل'),
+                    label: Text(tr('مسح الكل', 'Clear all')),
                   ),
                 ]),
                 const SizedBox(height: 10),
@@ -965,10 +961,10 @@ class _HomePageState extends State<HomePage> {
                     ),
                     child: ListTile(
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      leading: const Icon(Icons.play_circle_fill_rounded, color: Color(0xFFE53935)),
+                      leading: Icon(Icons.play_circle_fill_rounded, color: kPrimary),
                       title: Text(m['name'] ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
                       trailing: IconButton(
-                        tooltip: 'مسح',
+                        tooltip: tr('مسح', 'Delete'),
                         icon: const Icon(Icons.delete_outline_rounded),
                         onPressed: () => _removeRecent(m),
                       ),
@@ -978,7 +974,7 @@ class _HomePageState extends State<HomePage> {
               ],
               const SizedBox(height: 24),
               Text(
-                'تتم الترجمة عبر الإنترنت، ويُحفظ ما تُرجم لكل فيديو فلا يُعاد دفع كلفته عند فتحه ثانيةً.',
+                tr('تتم الترجمة عبر الإنترنت، ويُحفظ ما تُرجم لكل فيديو فلا يُعاد دفع كلفته عند فتحه ثانيةً.', 'Translation happens online. What was translated is saved per video, so it is not paid for again when reopened.'),
                 textAlign: TextAlign.center,
                 style: t.bodySmall?.copyWith(color: Colors.white38, height: 1.6),
               ),

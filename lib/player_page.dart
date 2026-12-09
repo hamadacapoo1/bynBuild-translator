@@ -10,6 +10,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import 'background.dart';
 import 'queue_manager.dart';
+import 'settings.dart' show Sfx;
 import 'subtitles.dart';
 import 'translator.dart';
 
@@ -110,6 +111,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _error = null;
     });
     Bg.update('player', 'جارٍ ترجمة الفيديو', widget.name);
+    Sfx.play('tr_start');
     try {
       await _tr.run(
         path: widget.path,
@@ -133,6 +135,7 @@ class _PlayerPageState extends State<PlayerPage> {
         await QueueManager.I.add([(path: widget.path, name: widget.name)], widget.lang);
       } else {
         Bg.done('اكتملت الترجمة', widget.name);
+        Sfx.play('tr_end');
         setState(() {
           _busy = false;
           _finished = true;
