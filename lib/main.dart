@@ -6,15 +6,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:package_info_plus/package_info_plus.dart';
-import 'package:http/http.dart' as http;
-import 'package:url_launcher/url_launcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'background.dart';
+import 'browser_page.dart';
+import 'history.dart';
 import 'instagram.dart';
 import 'link_download.dart';
 import 'player_page.dart';
+import 'queue_manager.dart';
+import 'queue_page.dart';
 import 'translator.dart';
+import 'updater.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -59,8 +62,6 @@ class _HomePageState extends State<HomePage> {
   Lang _lang = kLangs.first;
   List<Map<String, String>> _recents = [];
   bool _picking = false;
-  bool _checkingUpdate = false;
-  static const String _updateUrl = 'https://github.com/hamadacapoo1/bynBuild-video_translator/releases/latest/download/update.json';
   final TextEditingController _linkCtrl = TextEditingController();
   final LinkDownloader _dl = LinkDownloader();
   bool _downloading = false, _cancelDl = false;
@@ -74,11 +75,109 @@ class _HomePageState extends State<HomePage> {
   bool _igLogged = false;
   bool _igPrompted = false; // سؤال تسجيل الدخول يظهر مرة واحدة لكل رابط إنستجرام
   final Map<String, String> _referers = {};
+  static const _shareCh = MethodChannel('share_intent');
 
   @override
   void initState() {
     super.initState();
     _load();
+    QueueManager.I.load();
+    // رابط يصل أثناء فتح التطبيق (مشاركة من تطبيق آخر)
+    _shareCh.setMethodCallHandler((call) async {
+      if (call.method == 'shared') _onShared(call.arguments as String?);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await _askFirstRunPermissions();
+      if (!mounted) return;
+      UpdateChecker.checkOnStartup(context);
+      // رابط فتح التطبيق من الأساس (تشغيل بارد)
+      try {
+        final t = await _shareCh.invokeMethod<String>('initial');
+        if (t != null) _onShared(t);
+      } catch (_) {}
+    });
+  }
+
+  /// أول تشغيل: يشرح الصلاحيات (الإشعارات، تجاوز تحسين البطارية، تثبيت التطبيقات) ويطلبها بالترتيب.
+  /// الإنترنت وحفظ الفيديوهات في المعرض لا يحتاجان موافقة يدوية.
+  Future<void> _askFirstRunPermissions() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (p.getBool('perms_asked_v2') == true) return;
+      const ch = MethodChannel('audio_extractor');
+      final st = Map<String, dynamic>.from(await ch.invokeMethod('perm_state') as Map);
+      final needNotif = st['notif'] != true;
+      final needBat = st['battery'] != true;
+      final needInst = st['install'] != true;
+      if (!needNotif && !needBat && !needInst) {
+        await p.setBool('perms_asked_v2', true);
+        return;
+      }
+      if (!mounted) return;
+      Widget row(IconData i, String t) => Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Icon(i, size: 20, color: Colors.white70),
+              const SizedBox(width: 10),
+              Expanded(child: Text(t, style: const TextStyle(height: 1.5))),
+            ]),
+          );
+      final go = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('صلاحيات التطبيق'),
+          content: SingleChildScrollView(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('لكي يعمل التطبيق بشكل كامل يحتاج الصلاحيات التالية:', style: TextStyle(height: 1.5)),
+              const SizedBox(height: 14),
+              if (needNotif) row(Icons.notifications_active_outlined, 'الإشعارات: لعرض تقدم الترجمة والتحميل.'),
+              if (needBat)
+                row(Icons.battery_charging_full_rounded,
+                    'تجاوز تحسين البطارية: ليكمل الترجمة والتحميل في الخلفية دون أن يوقفه النظام.'),
+              if (needInst) row(Icons.system_update_alt_rounded, 'تثبيت التطبيقات: لتثبيت التحديثات الجديدة.'),
+              const SizedBox(height: 4),
+              const Text('ستظهر لك نوافذ النظام تباعًا؛ اضغط "سماح" في كل واحدة.',
+                  style: TextStyle(color: Colors.white60, fontSize: 12.5, height: 1.5)),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('لاحقًا')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('متابعة')),
+          ],
+        ),
+      );
+      await p.setBool('perms_asked_v2', true);
+      if (go != true) return;
+      if (needNotif) await ch.invokeMethod('request_notif');
+      if (needBat) await ch.invokeMethod('request_battery');
+      if (needInst) await ch.invokeMethod('open_install_settings');
+    } catch (_) {}
+  }
+
+  /// يلتقط أول رابط من النص المشارَك ويضعه في خانة "ترجمة فيديو من رابط".
+  Future<void> _onShared(String? raw) async {
+    if (!mounted) return;
+    final m = RegExp(r'https?://[^\s]+', caseSensitive: false).firstMatch(raw ?? '');
+    if (m == null) {
+      _snack('لم أجد رابطًا في المحتوى المشارَك.');
+      return;
+    }
+    final url = m.group(0)!.replaceAll(RegExp(r'[)\]}>.,;!؟،"\x27]+$'), '');
+    if (_downloading) {
+      _snack('انتظر انتهاء التحميل الحالي ثم شارك الرابط مرة أخرى.');
+      return;
+    }
+    Navigator.of(context).popUntil((r) => r.isFirst); // العودة للشاشة الرئيسية
+    setState(() {
+      _linkCtrl.text = url;
+      _directCtrl.clear();
+      _options = [];
+      _igPrompted = false;
+    });
+    _snack('تم استلام الرابط ✓ اختر الإجراء المناسب.');
+    await _onLinkChanged(url);
   }
 
   Future<void> _load() async {
@@ -98,71 +197,6 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-
-  Future<void> _checkForUpdates() async {
-    if (_checkingUpdate) return;
-    setState(() => _checkingUpdate = true);
-    try {
-      final response = await http
-          .get(Uri.parse(_updateUrl), headers: {'Cache-Control': 'no-cache'})
-          .timeout(const Duration(seconds: 20));
-      if (response.statusCode != 200) {
-        throw Exception('تعذّر الوصول إلى معلومات التحديث (${response.statusCode})');
-      }
-      final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-      final remoteCode = int.tryParse('${data['versionCode'] ?? 0}') ?? 0;
-      final remoteVersion = '${data['version'] ?? 'غير معروف'}';
-      final downloadUrl = '${data['downloadUrl'] ?? ''}';
-      final notes = '${data['releaseNotes'] ?? 'يتوفر إصدار جديد من التطبيق.'}';
-      final info = await PackageInfo.fromPlatform();
-      final localCode = int.tryParse(info.buildNumber) ?? 0;
-      if (!mounted) return;
-      if (remoteCode <= localCode) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('أنت تستخدم أحدث إصدار بالفعل ✓')),
-        );
-        return;
-      }
-      if (downloadUrl.isEmpty || !downloadUrl.startsWith('https://')) {
-        throw Exception('رابط التحديث غير صالح.');
-      }
-      final shouldDownload = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('يتوفر تحديث جديد 🎉'),
-          content: Text(
-            'الإصدار المثبت: ${info.version}\n'
-            'الإصدار الجديد: $remoteVersion\n\n'
-            '$notes\n\n'
-            'اضغط «تحميل التحديث» لتنزيل ملف التثبيت.',
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('لاحقًا')),
-            FilledButton.icon(
-              onPressed: () => Navigator.pop(ctx, true),
-              icon: const Icon(Icons.download_rounded),
-              label: const Text('تحميل التحديث'),
-            ),
-          ],
-        ),
-      );
-      if (shouldDownload == true) {
-        final uri = Uri.tryParse(downloadUrl);
-        if (uri == null || !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-          throw Exception('تعذّر فتح رابط تحميل التحديث.');
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('فشل التحقق من التحديث: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _checkingUpdate = false);
-    }
-  }
-
   Future<void> _pick() async {
     setState(() => _picking = true);
     try {
@@ -179,6 +213,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _cancelDl = true;
+    _shareCh.setMethodCallHandler(null);
     _linkCtrl.dispose();
     _directCtrl.dispose();
     super.dispose();
@@ -272,7 +307,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _fromLink({bool saveOnly = false}) async {
+  Future<void> _fromLink({bool saveOnly = false, bool toQueue = false}) async {
     var direct = _directCtrl.text.trim();
     if (direct.isEmpty && _looksIg(_linkCtrl.text)) {
       // رابط إنستجرام: نستخرج الرابط المباشر أولًا (وقد يطلب تسجيل الدخول)
@@ -295,17 +330,31 @@ class _HomePageState extends State<HomePage> {
     Downloaded? r;
     try {
       void prog(double? p) {
+        Bg.update('dl', 'جارٍ تحميل الفيديو', _titles[text] ?? text, pct: p == null ? null : (p * 100).round());
         if (mounted) setState(() => _dlProgress = p);
       }
 
       final opt = _optByUrl[text];
       if (opt?.video != null) {
-        r = await _dl.downloadStreams(
-          opt!,
-          _titles[text] ?? 'video',
-          onProgress: prog,
-          cancelled: () => _cancelDl || !mounted,
-        );
+        try {
+          r = await _dl.downloadStreams(
+            opt!,
+            _titles[text] ?? 'video',
+            onProgress: prog,
+            cancelled: () => _cancelDl || !mounted,
+          );
+        } on TranslateException catch (e) {
+          // فشلت هذه الجودة (يوتيوب يرفض/يوقف الإرسال): نجرّب النسخة الجاهزة (صوت وصورة معًا)
+          final page = _referers[text] ?? _linkCtrl.text.trim();
+          if (_cancelDl || !mounted || page.isEmpty) rethrow;
+          _snack('${e.message}\nجارٍ المحاولة بجودة أقل…');
+          setState(() => _dlProgress = null);
+          r = await _dl.download(
+            page,
+            onProgress: prog,
+            cancelled: () => _cancelDl || !mounted,
+          );
+        }
       } else {
         r = await _dl.download(
           text,
@@ -320,6 +369,8 @@ class _HomePageState extends State<HomePage> {
     } catch (e) {
       _snack('تعذّر تحميل الفيديو: $e');
     }
+    await Bg.end('dl');
+    if (r != null) Bg.done('اكتمل تحميل الفيديو', r.name);
     if (mounted) setState(() => _downloading = false);
     if (r != null && mounted) {
       if (saveOnly) {
@@ -334,6 +385,13 @@ class _HomePageState extends State<HomePage> {
         } catch (e) {
           _snack('تعذّر حفظ الفيديو: $e');
         }
+      } else if (toQueue) {
+        _linkCtrl.clear();
+        _igPrompted = false;
+        _directCtrl.clear();
+        setState(() => _options = []);
+        final n = await QueueManager.I.add([(path: r.path, name: r.name)], _lang);
+        _snack(n > 0 ? 'أُضيف الفيديو لطابور الترجمة ✓' : 'هذا الفيديو موجود في الطابور بالفعل.');
       } else {
         _linkCtrl.clear();
         _igPrompted = false;
@@ -547,6 +605,15 @@ class _HomePageState extends State<HomePage> {
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
+                onPressed: _extracting ? null : () => _fromLink(toQueue: true),
+                icon: const Icon(Icons.playlist_add_rounded),
+                label: const Text('حمّل وأضف لطابور الترجمة'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
                 onPressed: _extracting ? null : () => _fromLink(saveOnly: true),
                 icon: const Icon(Icons.save_alt_rounded),
                 label: const Text('تحميل الفيديو بدون ترجمة'),
@@ -555,6 +622,135 @@ class _HomePageState extends State<HomePage> {
           ],
         ],
       ),
+    );
+  }
+
+  Future<void> _openBrowser() async {
+    if (_downloading) {
+      _snack('انتظر انتهاء التحميل الحالي أو ألغه أولًا.');
+      return;
+    }
+    final cur = _linkCtrl.text.trim();
+    final url = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => BrowserPage(initial: cur.startsWith('http') ? cur : null)),
+    );
+    if (url == null || !mounted) return;
+    setState(() {
+      _linkCtrl.text = url;
+      _directCtrl.clear();
+      _options = [];
+    });
+    _onLinkChanged(url);
+    _snack('تم وضع الرابط في خانة "ترجمة فيديو من رابط" ✓');
+  }
+
+  Widget _browserCard(TextTheme t) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: _openBrowser,
+        child: Ink(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            color: Colors.white.withValues(alpha: 0.06),
+            border: Border.all(color: const Color(0x33FF8A80)),
+          ),
+          child: Row(children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                  color: const Color(0xFFE53935).withValues(alpha: 0.25), shape: BoxShape.circle),
+              child: const Icon(Icons.public_rounded, color: Color(0xFFFF8A80)),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('متصفح للبحث عن الفيديو', style: t.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+                  Text('افتح أي موقع، وخذ رابط الصفحة اللي فيها الفيديو للتحميل',
+                      style: t.bodySmall?.copyWith(color: Colors.white60)),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_left_rounded, color: Colors.white54),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _navCard({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+    Widget? badge,
+  }) {
+    final t = Theme.of(context).textTheme;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: onTap,
+        child: Ink(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            color: Colors.white.withValues(alpha: 0.06),
+            border: Border.all(color: const Color(0x33FF8A80)),
+          ),
+          child: Row(children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                  color: const Color(0xFFE53935).withValues(alpha: 0.25), shape: BoxShape.circle),
+              child: Icon(icon, color: const Color(0xFFFF8A80)),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: t.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+                  Text(subtitle, style: t.bodySmall?.copyWith(color: Colors.white60)),
+                ],
+              ),
+            ),
+            if (badge != null) badge,
+            const Icon(Icons.chevron_left_rounded, color: Colors.white54),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _queueCard() {
+    return ListenableBuilder(
+      listenable: QueueManager.I,
+      builder: (context, _) {
+        final q = QueueManager.I;
+        final active = q.waitingCount;
+        final sub = q.items.isEmpty
+            ? 'أضف عدة فيديوهات وتُترجم واحدًا بعد الآخر'
+            : q.isRunning
+                ? 'يعمل الآن • $active بالانتظار • ${q.doneCount} اكتملت'
+                : '$active بالانتظار • ${q.doneCount} اكتملت${q.errorCount > 0 ? ' • ${q.errorCount} فشلت' : ''}';
+        return _navCard(
+          icon: Icons.queue_play_next_rounded,
+          title: 'طابور الترجمة',
+          subtitle: sub,
+          badge: q.isRunning
+              ? const Padding(
+                  padding: EdgeInsetsDirectional.only(end: 8),
+                  child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.5)),
+                )
+              : null,
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => QueuePage(lang: _lang))),
+        );
+      },
     );
   }
 
@@ -657,24 +853,13 @@ class _HomePageState extends State<HomePage> {
                     ],
                   ),
                 ),
-              ]),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: _checkingUpdate ? null : _checkForUpdates,
-                  icon: _checkingUpdate
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.system_update_alt_rounded),
-                  label: Text(_checkingUpdate ? 'جارٍ التحقق من التحديثات…' : 'التحقق من وجود تحديث'),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    foregroundColor: const Color(0xFFFF8A80),
-                    side: const BorderSide(color: Color(0x66FF8A80)),
-                  ),
+                IconButton(
+                  tooltip: 'التحقق من وجود تحديث',
+                  icon: const Icon(Icons.system_update_rounded, color: Colors.white70),
+                  onPressed: () => UpdateChecker.checkAndShow(context),
                 ),
-              ),
-              const SizedBox(height: 16),
+              ]),
+              const SizedBox(height: 28),
               Material(
                 color: Colors.transparent,
                 child: InkWell(
@@ -718,6 +903,17 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 16),
               _linkCard(t),
+              const SizedBox(height: 16),
+              _browserCard(t),
+              const SizedBox(height: 16),
+              _queueCard(),
+              const SizedBox(height: 16),
+              _navCard(
+                icon: Icons.history_rounded,
+                title: 'السجل والمساحة',
+                subtitle: 'الترجمات المحفوظة، حذفها، وتفريغ الملفات المؤقتة',
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HistoryPage())),
+              ),
               const SizedBox(height: 16),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),

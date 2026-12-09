@@ -47,6 +47,82 @@ private class WavSink(private val file: RandomAccessFile) {
 }
 
 class MainActivity : FlutterActivity() {
+    /** بصمات SHA-256 لشهادات توقيع حزمة (مثبّتة أو ملف APK). */
+    private fun certSet(info: android.content.pm.PackageInfo?, history: Boolean): Set<String> {
+        if (info == null) return emptySet()
+        val arr: Array<android.content.pm.Signature>? = if (Build.VERSION.SDK_INT >= 28) {
+            val si = info.signingInfo
+            if (si == null) null else if (history) si.signingCertificateHistory else si.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        }
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return arr?.map { sg -> md.digest(sg.toByteArray()).joinToString("") { b -> "%02X".format(b) } }?.toSet()
+            ?: emptySet()
+    }
+
+    /** يفحص ملف التحديث قبل التثبيت: "signature_mismatch" أو "downgrade" أو null إن كان سليمًا. */
+    private fun checkUpdateApk(path: String): String? {
+        return try {
+            val flags = if (Build.VERSION.SDK_INT >= 28) android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            else @Suppress("DEPRECATION") android.content.pm.PackageManager.GET_SIGNATURES
+            val neu = packageManager.getPackageArchiveInfo(path, flags) ?: return null
+            val cur = packageManager.getPackageInfo(packageName, flags)
+            val newCerts = certSet(neu, false)
+            val curCerts = certSet(cur, true)
+            if (newCerts.isNotEmpty() && curCerts.isNotEmpty() && newCerts.intersect(curCerts).isEmpty()) {
+                return "signature_mismatch"
+            }
+            val newCode: Long = if (Build.VERSION.SDK_INT >= 28) neu.longVersionCode else @Suppress("DEPRECATION") neu.versionCode.toLong()
+            val curCode: Long = if (Build.VERSION.SDK_INT >= 28) cur.longVersionCode else @Suppress("DEPRECATION") cur.versionCode.toLong()
+            if (newCode < curCode) "downgrade" else null
+        } catch (e: Throwable) {
+            null // لو تعذّر الفحص نترك أندرويد يقرر
+        }
+    }
+
+    // ───────────── استقبال الروابط المشارَكة من التطبيقات الأخرى ─────────────
+    private var shareChannel: MethodChannel? = null
+    private var pendingShare: String? = null
+
+    private fun readShared(i: android.content.Intent?): String? {
+        if (i == null || i.action != android.content.Intent.ACTION_SEND) return null
+        val t = i.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString()
+        return if (t.isNullOrBlank()) null else t
+    }
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        val fromHistory = (intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (savedInstanceState == null && !fromHistory) pendingShare = readShared(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val t = readShared(intent) ?: return
+        val ch = shareChannel
+        if (ch != null) ch.invokeMethod("shared", t) else pendingShare = t
+    }
+
+    private val pending = HashMap<Int, MethodChannel.Result>()
+    private val RC_NOTIF = 7731
+    private val RC_BATTERY = 7732
+    private val RC_INSTALL = 7733
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        pending.remove(requestCode)?.success(
+            grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        pending.remove(requestCode)?.success(true)
+    }
+
     private val worker = Executors.newSingleThreadExecutor()
     private val muxWorker = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
@@ -54,8 +130,109 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         setupBurn(flutterEngine)
+        shareChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "share_intent").also { ch ->
+            ch.setMethodCallHandler { call, result ->
+                if (call.method == "initial") {
+                    result.success(pendingShare)
+                    pendingShare = null
+                } else result.notImplemented()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "audio_extractor")
             .setMethodCallHandler { call, result ->
+                if (call.method == "perm_state") {
+                    val pm = getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+                    result.success(
+                        mapOf(
+                            "notif" to (Build.VERSION.SDK_INT < 33 ||
+                                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                                android.content.pm.PackageManager.PERMISSION_GRANTED),
+                            "battery" to (Build.VERSION.SDK_INT < 23 || pm.isIgnoringBatteryOptimizations(packageName)),
+                            "install" to (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()),
+                        )
+                    )
+                    return@setMethodCallHandler
+                }
+                if (call.method == "request_notif") {
+                    if (Build.VERSION.SDK_INT < 33) {
+                        result.success(true)
+                    } else {
+                        pending[RC_NOTIF] = result
+                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), RC_NOTIF)
+                    }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "request_battery") {
+                    try {
+                        val i = android.content.Intent(
+                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                        pending[RC_BATTERY] = result
+                        startActivityForResult(i, RC_BATTERY)
+                    } catch (e: Throwable) {
+                        pending.remove(RC_BATTERY)
+                        try {
+                            pending[RC_BATTERY] = result
+                            startActivityForResult(
+                                android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                                RC_BATTERY
+                            )
+                        } catch (e2: Throwable) {
+                            pending.remove(RC_BATTERY)
+                            result.success(false)
+                        }
+                    }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "open_install_settings") {
+                    try {
+                        val st = android.content.Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                        pending[RC_INSTALL] = result
+                        startActivityForResult(st, RC_INSTALL)
+                    } catch (e: Throwable) {
+                        pending.remove(RC_INSTALL)
+                        result.success(false)
+                    }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "bg_update") {
+                    val title = call.argument<String>("title") ?: "مترجم الفيديو"
+                    val text = call.argument<String>("text") ?: ""
+                    val pct = call.argument<Number>("pct")?.toInt() ?: -1
+                    val cancelable = call.argument<Boolean>("cancel") ?: false
+                    try {
+                        if (ProgressService.running) {
+                            ProgressService.notifyUpdate(this, title, text, pct, cancelable)
+                        } else {
+                            val i = android.content.Intent(this, ProgressService::class.java)
+                            i.putExtra("title", title); i.putExtra("text", text); i.putExtra("pct", pct)
+                            i.putExtra("cancel", cancelable)
+                            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                        }
+                        result.success(true)
+                    } catch (e: Throwable) {
+                        result.success(false) // مثلًا: بدء خدمة من الخلفية غير مسموح
+                    }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "bg_stop") {
+                    try { stopService(android.content.Intent(this, ProgressService::class.java)) } catch (_: Throwable) {}
+                    result.success(true)
+                    return@setMethodCallHandler
+                }
+                if (call.method == "bg_done") {
+                    ProgressService.notifyDone(
+                        this,
+                        call.argument<String>("title") ?: "مترجم الفيديو",
+                        call.argument<String>("text") ?: ""
+                    )
+                    result.success(true)
+                    return@setMethodCallHandler
+                }
                 if (call.method == "ig_cookies") {
                     try {
                         val cm = android.webkit.CookieManager.getInstance()
@@ -73,6 +250,99 @@ class MainActivity : FlutterActivity() {
                         cm.flush()
                     } catch (e: Throwable) {}
                     result.success(null)
+                    return@setMethodCallHandler
+                }
+                if (call.method == "cookies_snapshot") {
+                    try {
+                        val cm = android.webkit.CookieManager.getInstance()
+                        cm.flush()
+                        val out = HashMap<String, String>()
+                        for (u in (call.argument<List<String>>("urls") ?: emptyList())) {
+                            val c = cm.getCookie(u)
+                            if (!c.isNullOrEmpty()) out[u] = c
+                        }
+                        result.success(out)
+                    } catch (e: Throwable) {
+                        result.error("COOKIES", e.message, null)
+                    }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "cookies_clear") {
+                    try {
+                        val cm = android.webkit.CookieManager.getInstance()
+                        cm.removeAllCookies { cm.flush(); result.success(null) }
+                    } catch (e: Throwable) {
+                        result.error("COOKIES", e.message, null)
+                    }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "cookies_restore") {
+                    try {
+                        val cm = android.webkit.CookieManager.getInstance()
+                        val m = call.argument<Map<String, String>>("map") ?: emptyMap()
+                        for ((u, all) in m) {
+                            val sec = if (u.startsWith("https")) "; Secure" else ""
+                            for (part in all.split(";")) {
+                                val p = part.trim()
+                                if (p.contains("=")) cm.setCookie(u, "$p; Path=/; Max-Age=31536000$sec")
+                            }
+                        }
+                        cm.flush()
+                        result.success(null)
+                    } catch (e: Throwable) {
+                        result.error("COOKIES", e.message, null)
+                    }
+                    return@setMethodCallHandler
+                }
+                if (call.method == "set_secure") {
+                    val on = call.argument<Boolean>("on") ?: false
+                    runOnUiThread {
+                        if (on) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                    result.success(null)
+                    return@setMethodCallHandler
+                }
+                if (call.method == "install_apk") {
+                    try {
+                        val p = call.argument<String>("path") ?: ""
+                        val f = File(p).canonicalFile
+                        val base = cacheDir.canonicalFile
+                        if (!f.exists() || !f.path.startsWith(base.path + File.separator)) {
+                            result.error("APK", "ملف التحديث غير موجود", null)
+                            return@setMethodCallHandler
+                        }
+                        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                            val st = android.content.Intent(
+                                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:$packageName")
+                            )
+                            st.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(st)
+                            result.success("need_permission")
+                            return@setMethodCallHandler
+                        }
+                        val bad = checkUpdateApk(f.path)
+                        if (bad != null) {
+                            result.success(bad)
+                            return@setMethodCallHandler
+                        }
+                        val b = android.net.Uri.Builder()
+                            .scheme("content")
+                            .authority("$packageName.fileprovider")
+                            .appendPath("updates")
+                        for (seg in f.relativeTo(base).path.split(File.separatorChar)) b.appendPath(seg)
+                        val it2 = android.content.Intent(android.content.Intent.ACTION_VIEW)
+                        it2.setDataAndType(b.build(), "application/vnd.android.package-archive")
+                        it2.addFlags(
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                        )
+                        startActivity(it2)
+                        result.success("ok")
+                    } catch (e: Throwable) {
+                        result.error("APK", e.message ?: e.javaClass.simpleName, null)
+                    }
                     return@setMethodCallHandler
                 }
                 if (call.method == "save") {
@@ -185,7 +455,9 @@ class MainActivity : FlutterActivity() {
     }
 
     // ───────────── حفظ الفيديو مع الترجمة المحروقة ─────────────
-    @Volatile private var cancelBurn = false
+    private var cancelBurn: Boolean
+        get() = ProgressService.cancelBurn
+        set(v) { ProgressService.cancelBurn = v }
     private val burnWorker = Executors.newSingleThreadExecutor()
     private lateinit var burnChannel: MethodChannel
 
