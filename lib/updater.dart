@@ -48,7 +48,7 @@ class UpdateChecker {
     http.Response r;
     try {
       r = await http.get(
-        Uri.parse('https://api.github.com/repos/$kGithubRepo/releases/latest'),
+        Uri.parse('https://api.github.com/repos/$kGithubRepo/releases?per_page=10'),
         headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'video_translator'},
       ).timeout(const Duration(seconds: 15));
     } on SocketException {
@@ -62,35 +62,56 @@ class UpdateChecker {
     if (r.statusCode == 403) throw tr('GitHub رفض الطلب مؤقتًا (كثرة المحاولات). جرّب بعد قليل.', 'GitHub temporarily rejected the request (too many attempts). Try again shortly.');
     if (r.statusCode != 200) throw tr('تعذّر التحقق (رمز ${r.statusCode}).', 'Could not check (code ${r.statusCode}).');
 
-    final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
-    final tag = (j['tag_name'] ?? '').toString();
-    if (tag.isEmpty || !_isNewer(tag, current)) return null;
-
-    // رابط التحميل المباشر لملف الـ APK نفسه (وليس صفحة الإصدار)
-    String? url;
-    final assets = j['assets'];
-    if (assets is List) {
-      for (final a in assets) {
-        if (a is Map && a['name'].toString().toLowerCase().endsWith('.apk')) {
-          url = a['browser_download_url'].toString();
-          break;
+    final list = jsonDecode(utf8.decode(r.bodyBytes));
+    if (list is! List || list.isEmpty) {
+      throw tr('لا يوجد أي إصدار منشور على GitHub بعد.', 'No release has been published on GitHub yet.');
+    }
+    // الأحدث أولًا: نأخذ أحدث إصدار أحدث من إصدار الجهاز وفيه ملف APK مرفوع في الـ Release.
+    String? pendingTag;
+    var pendingFiles = <String>[];
+    for (final item in list) {
+      if (item is! Map) continue;
+      if (item['draft'] == true) continue;
+      final tag = (item['tag_name'] ?? '').toString();
+      if (tag.isEmpty || !_isNewer(tag, current)) continue;
+      String? url;
+      final names = <String>[];
+      final assets = item['assets'];
+      if (assets is List) {
+        for (final a in assets) {
+          if (a is! Map) continue;
+          final name = (a['name'] ?? '').toString();
+          names.add(name);
+          final isApk = name.toLowerCase().endsWith('.apk') || a['content_type'] == 'application/vnd.android.package-archive';
+          final link = (a['browser_download_url'] ?? '').toString();
+          if (url == null && isApk && link.isNotEmpty) url = link;
         }
       }
+      if (url != null) {
+        return UpdateInfo(
+          version: tag.replaceFirst(RegExp(r'^[vV]'), ''),
+          notes: (item['body'] ?? '')
+              .toString()
+              .split(RegExp(r'\r?\n'))
+              .where((l) => !l.toLowerCase().contains('full changelog'))
+              .join('\n')
+              .trim(),
+          url: url,
+        );
+      }
+      if (pendingTag == null) {
+        pendingTag = tag;
+        pendingFiles = names;
+      }
     }
-    if (url == null || url.isEmpty) {
-      throw tr('الإصدار ${tag.replaceFirst(RegExp(r'^[vV]'), '')} منشور، لكن ملف التطبيق ما اتجهزش لسه '
-          '(البناء شغال على GitHub). جرّب بعد دقايق.', 'Version ${tag.replaceFirst(RegExp(r'^[vV]'), '')} is published, but the app file is not ready yet (the build is still running on GitHub). Try again in a few minutes.');
+    if (pendingTag != null) {
+      final v = pendingTag.replaceFirst(RegExp(r'^[vV]'), '');
+      final files = pendingFiles.isEmpty ? tr('بدون ملفات', 'no files') : pendingFiles.join(', ');
+      throw tr(
+          'الإصدار $v منشور، لكن مفيش ملف APK مرفوع فيه (الملفات: $files). لو البناء لسه شغال جرّب بعد دقايق، ولو خلص ارفع ملف app-release.apk داخل الـ Release.',
+          'Version $v is published, but it has no APK file attached (files: $files). If the build is still running try again in a few minutes; otherwise attach app-release.apk to the release.');
     }
-    return UpdateInfo(
-      version: tag.replaceFirst(RegExp(r'^[vV]'), ''),
-      notes: (j['body'] ?? '')
-          .toString()
-          .split(RegExp(r'\r?\n'))
-          .where((l) => !l.toLowerCase().contains('full changelog'))
-          .join('\n')
-          .trim(),
-      url: url,
-    );
+    return null;
   }
 
   /// الزر: يتحقق ثم يعرض النتيجة.

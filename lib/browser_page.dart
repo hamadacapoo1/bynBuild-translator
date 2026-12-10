@@ -10,6 +10,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'background.dart';
 import 'browser_lock.dart';
 import 'browser_translate_btn.dart';
+import 'downloads_manager.dart';
 import 'instagram.dart';
 import 'link_download.dart';
 import 'queue_manager.dart';
@@ -31,10 +32,16 @@ enum _Stage { loading, setup, locked, ready }
 
 /// طلب ترجمة جاء من زر "ترجمه" تحت الفيديو.
 class _VtJob {
-  _VtJob(this.tab, this.page, this.url, this.title, {this.saveOnly = false});
+  _VtJob(this.tab, this.page, this.url, this.title, this.item,
+      {this.saveOnly = false, this.live = false, this.quality, this.exTitle = '', this.exPage});
   final _Tab tab;
   final String page, url, title;
-  final bool saveOnly; // زر "تحميل": حفظ في المعرض بدون ترجمة
+  final DlItem item; // سطر هذا التحميل في تبويب "التحميلات"
+  final Quality? quality; // الجودة التي اختارها المستخدم (زر "تحميل")
+  final String exTitle;
+  final String? exPage;
+  final bool saveOnly;
+  final bool live; // زر "ترجمة هنا": ترجمة تظهر فوق الفيديو في المتصفح بدون حفظ الفيديو // زر "تحميل": حفظ في المعرض بدون ترجمة
 }
 
 class _Tab {
@@ -326,20 +333,221 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       return;
     }
     final saveOnly = m['dl'] == true;
+    final live = m['live'] == true;
     final page = '${m['page'] ?? ''}';
     final url = '${m['url'] ?? ''}';
     if (!page.startsWith('http') && !url.startsWith('http')) {
-      _vtState(tab, 'err');
+      _vtState(tab, live ? 'lerr' : (saveOnly ? 'derr' : 'err'));
       _snack(saveOnly ? tr('الصفحة دي مش مدعومة للتحميل.', 'This page is not supported for download.') : tr('الصفحة دي مش مدعومة للترجمة.', 'This page is not supported for translation.'));
       return;
     }
-    _vtJobs.add(_VtJob(tab, page, url, '${m['title'] ?? ''}'.trim(), saveOnly: saveOnly));
+    final jt = '${m['title'] ?? ''}'.trim();
+    if (live) {
+      _vtLive(tab, page, url, jt);
+      return;
+    }
+    if (saveOnly) {
+      _vtDownloadPick(tab, page, url, jt);
+      return;
+    }
+    _vtJobs.add(_VtJob(tab, page, url, jt, DownloadsManager.I.start(_vtName(jt, page), translate: true, queued: true)));
     _snack(_vtJobs.length > 1 || _vtRunning
         ? tr('أُضيف للانتظار، هيتحمّل بعد اللي قبله…', 'Added to the wait list, it will download after the previous one…')
         : saveOnly
             ? tr('جارٍ تحميل الفيديو…', 'Downloading the video…')
             : tr('جارٍ تحميل الفيديو وإضافته للترجمة…', 'Downloading the video and adding it to translation…'));
     _vtPump();
+  }
+
+  /// أقل جودة متاحة: الترجمة تحتاج الصوت فقط، فنوفّر الحجم والوقت.
+  Quality _vtLowest(List<Quality> o) {
+    int q(Quality x) => int.tryParse(RegExp(r'(\d{3,4})p').firstMatch(x.label)?.group(1) ?? '') ?? 0;
+    final withQ = o.where((x) => q(x) > 0).toList();
+    if (withQ.isEmpty) return o.last;
+    withQ.sort((a, b) => q(a).compareTo(q(b)));
+    return withQ.first;
+  }
+
+  void _vtSendSubs(_VtJob j, List<Cue> cues) {
+    final data = jsonEncode([
+      for (final c in cues) {'s': c.s, 'e': c.e, 't': c.t}
+    ]);
+    j.tab.controller
+        .runJavaScript('window.__vtSubs&&window.__vtSubs(${jsonEncode(data)}, ${jsonEncode(j.page)})')
+        .catchError((_) {});
+  }
+
+  /// زر "ترجمة هنا": يجلب الفيديو بأقل جودة كملف مؤقت (للصوت فقط)، يترجمه، ويعرض الترجمة فوق الفيديو
+  /// داخل المتصفح. الملف المؤقت يُحذف بعد الترجمة ولا يُحفظ في المعرض ولا يظهر في التحميلات.
+  void _vtLive(_Tab tab, String page, String url, String title) {
+    final item = DlItem(id: -1, name: _vtName(title, page), time: DateTime.now()); // خارج تبويب التحميلات
+    _snack(tr('جارٍ تجهيز الترجمة فوق الفيديو…', 'Preparing subtitles over the video…'));
+    _vtRunLive(_VtJob(tab, page, url, title, item, live: true));
+  }
+
+  Future<void> _vtRunLive(_VtJob j) async {
+    final dl = LinkDownloader();
+    final trn = Translator(kDefaultApiKey.trim());
+    String? tmpPath;
+    var last = -1;
+    void pct(int p) {
+      if (p == last) return;
+      last = p;
+      _vtState(j.tab, 'lp:$p');
+    }
+
+    try {
+      pct(0);
+      void dlProg(double? p) => pct(p == null ? 0 : (p * 30).round());
+      Downloaded? r;
+      if (j.page.startsWith('http')) {
+        try {
+          final ex = await LinkExtractor().extract(j.page);
+          if (ex.options.isNotEmpty) r = await _vtGetQuality(dl, j, _vtLowest(ex.options), dlProg);
+        } on LoginRequiredException {
+          rethrow;
+        } on TranslateException {
+          r = null; // نجرّب الرابط المباشر
+        }
+      }
+      if (r == null && j.url.startsWith('http')) {
+        r = await dl.download(j.url, onProgress: dlProg, cancelled: () => !mounted, referer: j.page, nameHint: j.title);
+      }
+      if (r == null) {
+        throw TranslateException(tr('لم أجد رابط فيديو في هذه الصفحة.', 'No video link found on this page.'));
+      }
+      tmpPath = r.path;
+      final lang = await _vtLang();
+      Sfx.play('tr_start');
+      await trn.run(
+        path: r.path,
+        lang: lang,
+        name: r.name,
+        cancelled: () => !mounted,
+        onProgress: (cues, done, total) {
+          pct(30 + (total > 0 ? (done * 70 / total).round() : 0));
+          _vtSendSubs(j, cues);
+        },
+      );
+      _vtState(j.tab, 'lok');
+      Sfx.play('tr_end');
+    } on LoginRequiredException catch (e) {
+      _vtState(j.tab, 'lerr');
+      _snack(tr('${e.message}\nسجّل دخولك من المتصفح وجرّب تاني.', '${e.message}\nLog in from the browser and try again.'));
+    } on TranslateException catch (e) {
+      _vtState(j.tab, 'lerr');
+      _snack(e.message);
+    } catch (e) {
+      _vtState(j.tab, 'lerr');
+      _snack(tr('تعذّرت الترجمة: $e', 'Translation failed: $e'));
+    } finally {
+      trn.close();
+      if (tmpPath != null) {
+        try {
+          await File(tmpPath).delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  String _vtName(String title, String page) {
+    if (title.trim().isNotEmpty) return title.trim();
+    final h = Uri.tryParse(page)?.host ?? '';
+    return h.isEmpty ? tr('فيديو', 'Video') : h;
+  }
+
+  /// زر "تحميل": يفحص الجودات المتاحة، ولو فيه أكثر من جودة يعرضها للاختيار.
+  Future<void> _vtDownloadPick(_Tab tab, String page, String url, String title) async {
+    Quality? chosen;
+    var exTitle = '';
+    String? exPage;
+    if (page.startsWith('http')) {
+      _snack(tr('جارٍ فحص الجودات المتاحة…', 'Checking available qualities…'));
+      try {
+        final r = await LinkExtractor().extract(page);
+        exTitle = (r.title ?? '').trim();
+        exPage = r.page;
+        if (r.options.length > 1) {
+          if (!mounted) return;
+          chosen = await _pickQuality(r.options, exTitle.isEmpty ? title : exTitle);
+          if (chosen == null) {
+            _vtState(tab, 'dcancel');
+            return;
+          }
+        } else if (r.options.length == 1) {
+          chosen = r.options.first;
+        }
+      } on LoginRequiredException catch (e) {
+        _vtState(tab, 'derr');
+        _snack(tr('${e.message}\nسجّل دخولك من المتصفح وجرّب تاني.', '${e.message}\nLog in from the browser and try again.'));
+        return;
+      } catch (_) {
+        // تعذّر فحص الجودات: نكمل بالطريقة العادية (الرابط المباشر / استخراج تلقائي)
+      }
+    }
+    final name = _vtName(exTitle.isEmpty ? title : exTitle, page);
+    final item = DownloadsManager.I.start(name, quality: chosen?.label, queued: true);
+    _vtJobs.add(_VtJob(tab, page, url, title, item, saveOnly: true, quality: chosen, exTitle: exTitle, exPage: exPage));
+    _vtState(tab, 'dok'); // الزر يرجع جاهز فورًا لفيديو تاني
+    _snack(_vtJobs.length > 1 || _vtRunning
+        ? tr('أُضيف للانتظار، هيتحمّل بعد اللي قبله…', 'Added to the wait list, it will download after the previous one…')
+        : tr('جارٍ تحميل الفيديو…', 'Downloading the video…'));
+    _vtPump();
+  }
+
+  Future<Quality?> _pickQuality(List<Quality> opts, String title) {
+    return showModalBottomSheet<Quality>(
+      context: context,
+      backgroundColor: const Color(0xFF14152A),
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.7),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
+                child: Text(tr('اختر جودة التحميل', 'Choose download quality'),
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+              ),
+              if (title.trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(title.trim(), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white60)),
+                ),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final o in opts)
+                      ListTile(
+                        leading: const Icon(Icons.high_quality_rounded),
+                        title: Text(o.label, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        subtitle: o.info.isEmpty ? null : Text(o.info, style: const TextStyle(fontSize: 12)),
+                        onTap: () => Navigator.pop(ctx, o),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<Downloaded?> _vtGetQuality(LinkDownloader dl, _VtJob j, Quality opt, void Function(double?) prog) async {
+    final t = j.exTitle.trim().isNotEmpty ? j.exTitle.trim() : (j.title.trim().isEmpty ? 'video' : j.title.trim());
+    if (opt.video != null) {
+      try {
+        return await dl.downloadStreams(opt, t, onProgress: prog, cancelled: () => false);
+      } on TranslateException {
+        return await dl.download(j.page, onProgress: prog, cancelled: () => false);
+      }
+    }
+    return await dl.download(opt.url, onProgress: prog, cancelled: () => false, referer: j.exPage ?? j.page, nameHint: t);
   }
 
   Future<void> _vtPump() async {
@@ -351,8 +559,10 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
         var ok = false;
         try {
           ok = await _vtRun(j);
-        } catch (_) {}
-        _vtState(j.tab, ok ? 'ok' : 'err');
+        } catch (_) {
+          DownloadsManager.I.fail(j.item, tr('حدث خطأ غير متوقع', 'Unexpected error'));
+        }
+        if (!j.saveOnly) _vtState(j.tab, ok ? 'ok' : 'err'); // التحميل حالته في تبويب التحميلات
       }
     } finally {
       _vtRunning = false;
@@ -373,12 +583,20 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   Future<bool> _vtRun(_VtJob j) async {
     final dl = LinkDownloader();
     final shown = j.title.isEmpty ? tr('فيديو', 'Video') : j.title;
-    void prog(double? p) => Bg.update('btr', j.saveOnly ? tr('جارٍ تحميل الفيديو', 'Downloading video') : tr('جارٍ تحميل الفيديو للترجمة', 'Downloading the video for translation'), shown, pct: p == null ? null : (p * 100).round());
+    void progBg(double? p) => Bg.update('btr', j.saveOnly ? tr('جارٍ تحميل الفيديو', 'Downloading video') : tr('جارٍ تحميل الفيديو للترجمة', 'Downloading the video for translation'), shown, pct: p == null ? null : (p * 100).round());
+    void prog(double? p) {
+      DownloadsManager.I.progress(j.item, p);
+      progBg(p);
+    }
+    DownloadsManager.I.begin(j.item);
     Downloaded? r;
     Sfx.play('dl_start');
     try {
+      if (j.quality != null) {
+        r = await _vtGetQuality(dl, j, j.quality!, prog);
+      }
       // 1) الرابط المباشر اللي طلعناه من الصفحة
-      if (j.url.startsWith('http')) {
+      if (r == null && j.url.startsWith('http')) {
         try {
           r = await dl.download(j.url,
               onProgress: prog, cancelled: () => false, referer: j.page, nameHint: j.title);
@@ -391,34 +609,46 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
         r = await _vtFromPage(dl, j, prog);
       }
     } on LoginRequiredException catch (e) {
+      DownloadsManager.I.fail(j.item, e.message);
       _snack(tr('${e.message}\nسجّل دخولك من المتصفح وجرّب تاني.', '${e.message}\nLog in from the browser and try again.'));
       return false;
     } on TranslateException catch (e) {
+      DownloadsManager.I.fail(j.item, e.message);
       _snack(e.message);
       return false;
     } catch (e) {
+      DownloadsManager.I.fail(j.item, tr('تعذّر تحميل الفيديو: $e', 'Could not download the video: $e'));
       _snack(tr('تعذّر تحميل الفيديو: $e', 'Could not download the video: $e'));
       return false;
     }
-    if (r == null) return false;
+    if (r == null) {
+      DownloadsManager.I.fail(j.item, tr('لم أجد رابط فيديو في هذه الصفحة.', 'No video link found on this page.'));
+      return false;
+    }
     Sfx.play('dl_end');
+    DownloadsManager.I.rename(j.item, r.name);
     if (j.saveOnly) {
       try {
+        DownloadsManager.I.saving(j.item);
         final where = await LinkDownloader.saveToGallery(r.path, r.name);
         try {
           await File(r.path).delete(); // النسخة المؤقتة لم تعد لازمة
         } catch (_) {}
         Bg.done(tr('تم تحميل الفيديو', 'Video downloaded'), r.name);
+        DownloadsManager.I.done(j.item, where: where);
         _snack(tr('تم حفظ الفيديو في: $where', 'Video saved to: $where'));
         return true;
       } on TranslateException catch (e) {
+        DownloadsManager.I.fail(j.item, e.message);
         _snack(e.message);
         return false;
       } catch (e) {
+        DownloadsManager.I.fail(j.item, tr('تعذّر حفظ الفيديو: $e', 'Could not save the video: $e'));
         _snack(tr('تعذّر حفظ الفيديو: $e', 'Could not save the video: $e'));
         return false;
       }
     }
+    DownloadsManager.I.done(j.item);
     final lang = await _vtLang();
     final n = await QueueManager.I.add([(path: r.path, name: r.name)], lang);
     if (n > 0) {

@@ -9,18 +9,24 @@ String get kVtJs => _kVtJsRaw
     .replaceAll('__DL__', tr('تحميل', 'Download'))
     .replaceAll('__BUSY__', tr('جارٍ التحضير…', 'Preparing…'))
     .replaceAll('__OKT__', tr('أُضيف للطابور', 'Added to queue'))
-    .replaceAll('__OKD__', tr('تم التحميل', 'Downloaded'))
+    .replaceAll('__OKD__', tr('أُضيف للتحميلات', 'Added to downloads'))
     .replaceAll('__ERT__', tr('تعذّرت الإضافة', 'Could not add'))
-    .replaceAll('__ERD__', tr('تعذّر التحميل', 'Download failed'));
+    .replaceAll('__ERD__', tr('تعذّر التحميل', 'Download failed'))
+    .replaceAll('__LV__', tr('ترجمة هنا', 'Translate here'))
+    .replaceAll('__OKL__', tr('تمت الترجمة', 'Translated'))
+    .replaceAll('__ERL__', tr('تعذّرت الترجمة', 'Translation failed'));
 
 const _kVtJsRaw = r'''
 (function () {
   if (window.__vtInit) return;
   window.__vtInit = true;
 
-  var btn = null, bT = null, bD = null, curDl = false, target = null, busy = false, resetT = null;
+  var btn = null, bT = null, bD = null, bL = null, target = null;
+  var busyT = false, busyD = false, busyL = false, resetT = null, resetD = null, resetL = null;
+  var subs = [], subEl = null, subHref = '';
   var LABEL = '\uD83C\uDF10 __BTN__';
   var LABEL_DL = '\u2B07 __DL__';
+  var LABEL_LV = '\uD83D\uDCAC __LV__';
   var MEDIA = /\.(mp4|webm|mkv|mov|m4v)(?![A-Za-z0-9_])/i;
 
   function isHttp(u) { return !!u && /^https?:/i.test(u); }
@@ -29,8 +35,8 @@ const _kVtJsRaw = r'''
     var b = document.createElement('div');
     b.textContent = txt;
     b.setAttribute('style',
-      'padding:9px 18px;border-radius:22px;background:' + bg + ';color:#fff;' +
-      'font:600 15px/1.2 system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.5);' +
+      'padding:8px 13px;border-radius:22px;background:' + bg + ';color:#fff;white-space:nowrap;' +
+      'font:600 14px/1.2 system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.5);' +
       'user-select:none;-webkit-user-select:none;touch-action:manipulation;cursor:pointer;');
     return b;
   }
@@ -39,13 +45,17 @@ const _kVtJsRaw = r'''
     var box = document.createElement('div');
     box.id = '__vt_btn';
     box.setAttribute('style',
-      'position:fixed;z-index:2147483647;display:none;gap:8px;direction:rtl;white-space:nowrap;');
+      'position:fixed;z-index:2147483647;display:none;gap:6px;direction:rtl;' +
+      'flex-wrap:wrap;justify-content:center;max-width:94vw;');
     bT = mkBtn('#6750A4', LABEL);
     bD = mkBtn('#2E7D32', LABEL_DL);
-    bT.addEventListener('click', function (e) { onTap(e, false); }, true);
-    bD.addEventListener('click', function (e) { onTap(e, true); }, true);
+    bL = mkBtn('#00796B', LABEL_LV);
+    bT.addEventListener('click', function (e) { onTap(e, 'tr'); }, true);
+    bD.addEventListener('click', function (e) { onTap(e, 'dl'); }, true);
+    bL.addEventListener('click', function (e) { onTap(e, 'live'); }, true);
     box.appendChild(bT);
     box.appendChild(bD);
+    box.appendChild(bL);
     return box;
   }
 
@@ -93,8 +103,7 @@ const _kVtJsRaw = r'''
     btn.style.top = top + 'px';
   }
 
-  function setLabel(t, dl) { var x = dl ? bD : bT; if (x) x.textContent = t; }
-  function resetLabels() { setLabel(LABEL, false); setLabel(LABEL_DL, true); }
+  function setLabel(t, w) { var x = w === 'dl' ? bD : (w === 'live' ? bL : bT); if (x) x.textContent = t; }
 
   function elementUrls(v) {
     var out = [];
@@ -125,35 +134,97 @@ const _kVtJsRaw = r'''
     return res;
   }
 
-  function onTap(ev, dl) {
+  function onTap(ev, mode) {
     ev.preventDefault();
     ev.stopPropagation();
-    if (busy || !target) return;
-    curDl = !!dl;
+    if (!target) return;
+    if (mode === 'dl' ? busyD : (mode === 'live' ? busyL : busyT)) return;
     var src = target.currentSrc || target.src || '';
     var blob = /^blob:/i.test(src);
     var url = elementUrls(target)[0] || '';
     if (!url && !blob) url = perfUrls()[0] || '';
-    busy = true;
-    clearTimeout(resetT);
-    setLabel('\u23F3 __BUSY__', curDl);
+    if (mode === 'dl') { busyD = true; clearTimeout(resetD); }
+    else if (mode === 'live') { busyL = true; clearTimeout(resetL); }
+    else { busyT = true; clearTimeout(resetT); }
+    setLabel('\u23F3 __BUSY__', mode);
     try {
       VT.postMessage(JSON.stringify({
-        page: location.href, url: url, title: document.title || '', blob: blob, dl: curDl
+        page: location.href, url: url, title: document.title || '', blob: blob,
+        dl: mode === 'dl', live: mode === 'live'
       }));
     } catch (e) {
-      window.__vtState('err');
+      window.__vtState(mode === 'dl' ? 'derr' : (mode === 'live' ? 'lerr' : 'err'));
     }
   }
 
-  // يستدعيها التطبيق عند انتهاء المهمة: busy | ok | err
+  // يستدعيها التطبيق: للترجمة busy | ok | err ، للتحميل dok | derr | dcancel ،
+  // وللترجمة المباشرة lbusy | lp:NN | lok | lerr
   window.__vtState = function (s) {
+    var c = s.charAt(0);
+    if (c === 'd') {
+      clearTimeout(resetD);
+      busyD = false;
+      if (s === 'dcancel') { setLabel(LABEL_DL, 'dl'); return; }
+      setLabel(s === 'dok' ? '\u2713 __OKD__' : '\u2717 __ERD__', 'dl');
+      resetD = setTimeout(function () { setLabel(LABEL_DL, 'dl'); }, 2000);
+      return;
+    }
+    if (c === 'l') {
+      clearTimeout(resetL);
+      if (s.indexOf('lp:') === 0) { busyL = true; setLabel('\u23F3 ' + s.substring(3) + '%', 'live'); return; }
+      if (s === 'lbusy') { busyL = true; setLabel('\u23F3 __BUSY__', 'live'); return; }
+      busyL = false;
+      setLabel(s === 'lok' ? '\u2713 __OKL__' : '\u2717 __ERL__', 'live');
+      resetL = setTimeout(function () { setLabel(LABEL_LV, 'live'); }, 3000);
+      return;
+    }
     clearTimeout(resetT);
-    if (s === 'busy') { busy = true; setLabel('\u23F3 __BUSY__', curDl); return; }
-    busy = false;
-    setLabel(s === 'ok' ? (curDl ? '\u2713 __OKD__' : '\u2713 __OKT__') : (curDl ? '\u2717 __ERD__' : '\u2717 __ERT__'), curDl);
-    resetT = setTimeout(resetLabels, 3000);
+    if (s === 'busy') { busyT = true; setLabel('\u23F3 __BUSY__', 'tr'); return; }
+    busyT = false;
+    setLabel(s === 'ok' ? '\u2713 __OKT__' : '\u2717 __ERT__', 'tr');
+    resetT = setTimeout(function () { setLabel(LABEL, 'tr'); }, 3000);
   };
+
+  // ترجمة مباشرة: نعرض السطر المناسب فوق الفيديو حسب وقت التشغيل
+  function tickSubs() {
+    if (!subs.length) return;
+    if (subHref && subHref !== location.href) { subs = []; if (subEl) subEl.style.display = 'none'; return; }
+    var v = target;
+    if (!v) { if (subEl) subEl.style.display = 'none'; return; }
+    var t = v.currentTime, txt = '';
+    for (var i = 0; i < subs.length; i++) {
+      var c = subs[i];
+      if (t >= c.s - 0.05 && t <= c.e) { txt = c.t; break; }
+    }
+    if (!subEl) {
+      subEl = document.createElement('div');
+      subEl.id = '__vt_sub';
+      subEl.setAttribute('style',
+        'position:fixed;z-index:2147483646;display:none;pointer-events:none;text-align:center;' +
+        'color:#fff;background:rgba(0,0,0,.68);padding:4px 10px;border-radius:8px;' +
+        'font:600 16px/1.35 system-ui,sans-serif;text-shadow:0 1px 2px #000;');
+    }
+    var host = document.fullscreenElement || document.documentElement;
+    if (subEl.parentNode !== host) { try { host.appendChild(subEl); } catch (e) { return; } }
+    if (!txt) { subEl.style.display = 'none'; return; }
+    var r = vis(v).r;
+    var left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth);
+    subEl.textContent = txt;
+    subEl.style.display = 'block';
+    subEl.style.maxWidth = Math.max(120, (right - left) * 0.92) + 'px';
+    var bw = subEl.offsetWidth || 0, bh = subEl.offsetHeight || 0;
+    subEl.style.left = Math.max(0, (left + right) / 2 - bw / 2) + 'px';
+    subEl.style.top = Math.max(0, Math.min(r.bottom, innerHeight) - bh - 56) + 'px';
+  }
+  window.__vtSubs = function (json, href) {
+    try {
+      if (href && href !== location.href) return;
+      subs = JSON.parse(json);
+      subHref = href || '';
+    } catch (e) {}
+    tickSubs();
+  };
+  setInterval(tickSubs, 250);
 
   setInterval(place, 700);
   ['scroll', 'resize', 'play', 'playing', 'pause', 'loadeddata', 'fullscreenchange']

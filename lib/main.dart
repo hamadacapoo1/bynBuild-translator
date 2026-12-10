@@ -10,6 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_lock.dart';
 import 'app_menu.dart';
+import 'downloads_manager.dart';
+import 'downloads_page.dart';
 import 'background.dart';
 import 'browser_page.dart';
 import 'history.dart';
@@ -26,6 +28,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   await AppSettings.I.load();
+  await DownloadsManager.I.load();
   runApp(const App());
 }
 
@@ -343,9 +346,12 @@ class _HomePageState extends State<HomePage> {
       _dlProgress = null;
     });
     Downloaded? r;
+    final dli = DownloadsManager.I.start(_titles[text] ?? text, quality: _optByUrl[text]?.label, translate: !saveOnly);
+    String? dlErr;
     Sfx.play('dl_start');
     try {
       void prog(double? p) {
+        DownloadsManager.I.progress(dli, p);
         Bg.update('dl', tr('جارٍ تحميل الفيديو', 'Downloading video'), _titles[text] ?? text, pct: p == null ? null : (p * 100).round());
         if (mounted) setState(() => _dlProgress = p);
       }
@@ -381,28 +387,40 @@ class _HomePageState extends State<HomePage> {
         );
       }
     } on TranslateException catch (e) {
+      dlErr = e.message;
       _snack(e.message);
     } catch (e) {
-      _snack(tr('تعذّر تحميل الفيديو: $e', 'Could not download the video: $e'));
+      dlErr = tr('تعذّر تحميل الفيديو: $e', 'Could not download the video: $e');
+      _snack(dlErr);
     }
     await Bg.end('dl');
     if (r != null) Sfx.play('dl_end');
     if (r != null) Bg.done(tr('اكتمل تحميل الفيديو', 'Video download complete'), r.name);
+    if (r != null) {
+      DownloadsManager.I.rename(dli, r.name);
+    } else {
+      DownloadsManager.I.fail(dli, dlErr ?? tr('أُلغي التحميل', 'Download cancelled'));
+    }
     if (mounted) setState(() => _downloading = false);
     if (r != null && mounted) {
       if (saveOnly) {
         try {
+          DownloadsManager.I.saving(dli);
           final where = await LinkDownloader.saveToGallery(r.path, r.name);
           try {
             await File(r.path).delete(); // النسخة المؤقتة لم تعد لازمة
           } catch (_) {}
+          DownloadsManager.I.done(dli, where: where);
           _snack(tr('تم حفظ الفيديو في: $where', 'Video saved to: $where'));
         } on TranslateException catch (e) {
+          DownloadsManager.I.fail(dli, e.message);
           _snack(e.message);
         } catch (e) {
+          DownloadsManager.I.fail(dli, tr('تعذّر حفظ الفيديو: $e', 'Could not save the video: $e'));
           _snack(tr('تعذّر حفظ الفيديو: $e', 'Could not save the video: $e'));
         }
       } else if (toQueue) {
+        DownloadsManager.I.done(dli);
         _linkCtrl.clear();
         _igPrompted = false;
         _directCtrl.clear();
@@ -410,6 +428,7 @@ class _HomePageState extends State<HomePage> {
         final n = await QueueManager.I.add([(path: r.path, name: r.name)], _lang);
         _snack(n > 0 ? tr('أُضيف الفيديو لطابور الترجمة ✓', 'Video added to the translation queue ✓') : tr('هذا الفيديو موجود في الطابور بالفعل.', 'This video is already in the queue.'));
       } else {
+        DownloadsManager.I.done(dli);
         _linkCtrl.clear();
         _igPrompted = false;
         _directCtrl.clear();
@@ -844,6 +863,7 @@ class _HomePageState extends State<HomePage> {
         _prefs?.setString('lang', l.code);
       },
       onQueue: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => QueuePage(lang: _lang))),
+      onDownloads: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DownloadsPage())),
       onHistory: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HistoryPage())),
       onUpdate: () => UpdateChecker.checkAndShow(context),
     );

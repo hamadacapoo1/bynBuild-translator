@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'app_lock.dart';
+import 'downloads_manager.dart';
 import 'queue_manager.dart';
 import 'settings.dart';
 import 'translator.dart';
@@ -12,13 +13,14 @@ class AppMenu extends StatelessWidget {
     required this.lang,
     required this.onLang,
     required this.onQueue,
+    required this.onDownloads,
     required this.onHistory,
     required this.onUpdate,
   });
 
   final Lang lang;
   final ValueChanged<Lang> onLang;
-  final VoidCallback onQueue, onHistory, onUpdate;
+  final VoidCallback onQueue, onDownloads, onHistory, onUpdate;
 
   Widget _section(String text) => Padding(
         padding: const EdgeInsetsDirectional.fromSTEB(20, 18, 20, 6),
@@ -31,7 +33,7 @@ class AppMenu extends StatelessWidget {
       backgroundColor: const Color(0xFF14152A),
       child: SafeArea(
         child: ListenableBuilder(
-          listenable: Listenable.merge([AppSettings.I, QueueManager.I]),
+          listenable: Listenable.merge([AppSettings.I, QueueManager.I, DownloadsManager.I]),
           builder: (context, _) {
             final s = AppSettings.I;
             final q = QueueManager.I;
@@ -70,6 +72,22 @@ class AppMenu extends StatelessWidget {
                   onTap: () {
                     Navigator.pop(context);
                     onQueue();
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.download_rounded, color: kLight),
+                  title: Text(tr('التحميلات', 'Downloads')),
+                  subtitle: Text(
+                      DownloadsManager.I.activeCount > 0
+                          ? tr('جارٍ تحميل ${DownloadsManager.I.activeCount} ملف', '${DownloadsManager.I.activeCount} downloading')
+                          : tr('الملفات المحمّلة وحالة كل تحميل', 'Downloaded files and the status of each'),
+                      style: const TextStyle(fontSize: 12)),
+                  trailing: DownloadsManager.I.activeCount > 0
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.5))
+                      : null,
+                  onTap: () {
+                    Navigator.pop(context);
+                    onDownloads();
                   },
                 ),
                 ListTile(
