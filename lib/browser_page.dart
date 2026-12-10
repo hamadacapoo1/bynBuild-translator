@@ -11,6 +11,7 @@ import 'background.dart';
 import 'browser_lock.dart';
 import 'browser_translate_btn.dart';
 import 'downloads_manager.dart';
+import 'downloads_page.dart';
 import 'instagram.dart';
 import 'link_download.dart';
 import 'queue_manager.dart';
@@ -1261,6 +1262,9 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       case 'history':
         await _showHistory();
         break;
+      case 'downloads':
+        await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DownloadsPage()));
+        break;
       case 'clear':
         await _clearDialog();
         break;
@@ -1402,6 +1406,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                 if (_tabs.any((t) => t.incognito))
                   PopupMenuItem(value: 'closeIncog', child: Text(tr('إغلاق كل التابات الخفية', 'Close all private tabs'))),
                 PopupMenuItem(value: 'history', child: Text(tr('السجل', 'History'))),
+                PopupMenuItem(value: 'downloads', child: Text(tr('التحميلات', 'Downloads'))),
                 PopupMenuItem(value: 'clear', child: Text(tr('مسح بيانات التصفح', 'Clear browsing data'))),
                 PopupMenuItem(value: 'lock', child: Text(tr('قفل المتصفح الآن', 'Lock the browser now'))),
                 PopupMenuItem(value: 'pw', child: Text(tr('تغيير كلمة السر', 'Change password'))),
