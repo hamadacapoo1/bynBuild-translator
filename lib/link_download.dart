@@ -22,7 +22,7 @@ const _ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
 /// لا ترسل أي بيانات (يظل التحميل 0%). لذلك نجرّبه أولًا ثم نرجع للافتراضي.
 Future<StreamManifest> _ytManifest(YoutubeExplode yt, VideoId id) async {
   Object? last;
-  for (final c in [YoutubeApiClient.androidVr, YoutubeApiClient.ios, YoutubeApiClient.android]) {
+  for (final c in [YoutubeApiClient.androidVr, YoutubeApiClient.tv, YoutubeApiClient.ios, YoutubeApiClient.android]) {
     try {
       final m = await yt.videos.streamsClient.getManifest(id, ytClients: [c]).timeout(const Duration(seconds: 15));
       if (m.videoOnly.isNotEmpty || m.muxed.isNotEmpty) return m;
@@ -194,14 +194,17 @@ class LinkDownloader {
   /// العملاء بالترتيب: androidVr (لا يحتاج PO token) ثم ios ثم android ثم mweb.
   static List<(String, YoutubeApiClient)> get _ytClients => [
         ('androidVr', YoutubeApiClient.androidVr),
+        ('tv', YoutubeApiClient.tv),
         ('ios', YoutubeApiClient.ios),
         ('android', YoutubeApiClient.android),
         ('mweb', YoutubeApiClient.mweb),
       ];
 
   static String _short(Object e) {
-    final t = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
-    return t.length > 90 ? '${t.substring(0, 90)}…' : t;
+    var t = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    final r = t.indexOf('Reason:');
+    if (r >= 0) t = 'unplayable - ${t.substring(r)}';
+    return t.length > 160 ? '${t.substring(0, 160)}…' : t;
   }
 
   /// يقرأ الـ stream إلى ملف. أول بايتات لازم تصل خلال 12 ثانية وإلا نعتبر هذا الرابط لا يعمل.
@@ -249,9 +252,10 @@ class LinkDownloader {
 
     final log = <String>[];
     final yt = YoutubeExplode();
-    final vf = File('${out.path}.v');
-    final af = File('${out.path}.a');
-    final part = File('${out.path}.part');
+    final tag = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    final vf = File('${out.path}.$tag.v');
+    final af = File('${out.path}.$tag.a');
+    final part = File('${out.path}.$tag.part');
     Future<void> cleanup() async {
       for (final f in [vf, af, part]) {
         try {
