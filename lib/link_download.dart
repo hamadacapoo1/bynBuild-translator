@@ -236,7 +236,10 @@ class LinkDownloader {
     final dir = await getTemporaryDirectory();
     final out = File('${dir.path}/yt_${videoId}_${wantHeight}p.mp4');
     final name = '${_safeName(title)} (${wantHeight}p).mp4';
+    final outWebm = File('${dir.path}/yt_${videoId}_${wantHeight}p.webm');
+    final nameWebm = '${_safeName(title)} (${wantHeight}p).webm';
     if (await out.exists() && await out.length() > 0) return (path: out.path, name: name);
+    if (await outWebm.exists() && await outWebm.length() > 0) return (path: outWebm.path, name: nameWebm);
 
     // نفس الفيديو فشل قبل لحظات (مثلًا من الزر ثم من المحاولة الاحتياطية): لا نكرر الانتظار.
     final prev = _ytFailed[videoId];
@@ -269,21 +272,40 @@ class LinkDownloader {
           log.add('$cname: ${e is TimeoutException ? 'انتهت مهلة جلب البيانات' : _short(e)}');
           continue;
         }
-        // الخطة: صورة mp4 أقرب جودة للمطلوبة + صوت m4a، وإلا نسخة جاهزة (صوت وصورة معًا).
-        final vids = m.videoOnly.where((v) => v.container.name == 'mp4').toList()
-          ..sort((a, b) => (a.videoResolution.height - wantHeight).abs().compareTo((b.videoResolution.height - wantHeight).abs()));
+        // الخطة (بالترتيب): 1) صورة H.264 داخل mp4 + صوت AAC  2) نسخة جاهزة (صوت وصورة معًا)
+        // 3) صورة VP9 + صوت Opus داخل webm. الصيغ AV1/VP9 داخل mp4 لا يقبلها دامج أندرويد، فلا نختارها.
+        bool isAvc(String c) {
+          final t = c.toLowerCase();
+          return t.startsWith('avc') || t.startsWith('h264');
+        }
+
+        bool isVp(String c) => c.toLowerCase().startsWith('vp');
+        int near(int h) => (h - wantHeight).abs();
+        final vids = m.videoOnly.where((v) => v.container.name == 'mp4' && isAvc(v.videoCodec)).toList()
+          ..sort((a, b) {
+            final d = near(a.videoResolution.height).compareTo(near(b.videoResolution.height));
+            return d != 0 ? d : a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond);
+          });
         final auds = m.audioOnly.where((a) => a.container.name == 'mp4').toList()
           ..sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
         final muxed = m.muxed.where((v) => v.container.name == 'mp4').toList()
-          ..sort((a, b) => (a.videoResolution.height - wantHeight).abs().compareTo((b.videoResolution.height - wantHeight).abs()));
-        final plans = <(VideoStreamInfo, AudioStreamInfo?)>[];
-        if (vids.isNotEmpty && auds.isNotEmpty) plans.add((vids.first, auds.first));
-        if (muxed.isNotEmpty) plans.add((muxed.first, null));
+          ..sort((a, b) => near(a.videoResolution.height).compareTo(near(b.videoResolution.height)));
+        final wVids = m.videoOnly.where((v) => v.container.name == 'webm' && isVp(v.videoCodec)).toList()
+          ..sort((a, b) {
+            final d = near(a.videoResolution.height).compareTo(near(b.videoResolution.height));
+            return d != 0 ? d : a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond);
+          });
+        final wAuds = m.audioOnly.where((a) => a.container.name == 'webm').toList()
+          ..sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
+        final plans = <(VideoStreamInfo, AudioStreamInfo?, bool)>[];
+        if (vids.isNotEmpty && auds.isNotEmpty) plans.add((vids.first, auds.first, false));
+        if (muxed.isNotEmpty) plans.add((muxed.first, null, false));
+        if (wVids.isNotEmpty && wAuds.isNotEmpty) plans.add((wVids.first, wAuds.first, true));
         if (plans.isEmpty) {
-          log.add('$cname: لا توجد جودات mp4');
+          log.add('$cname: لا توجد جودات مناسبة للتحميل');
           continue;
         }
-        for (final (v, a) in plans) {
+        for (final (v, a, isWebm) in plans) {
           if (cancelled()) return null;
           final total = v.size.totalBytes + (a?.size.totalBytes ?? 0);
           var done = 0;
@@ -306,11 +328,14 @@ class LinkDownloader {
               return null;
             }
             onProgress(0.98);
-            await _ch.invokeMethod('mux', {'video': vf.path, 'audio': af.path, 'out': part.path, 'webm': false});
-            await part.rename(out.path);
-            return (path: out.path, name: name);
+            await _ch.invokeMethod('mux', {'video': vf.path, 'audio': af.path, 'out': part.path, 'webm': isWebm});
+            final target = isWebm ? outWebm : out;
+            await part.rename(target.path);
+            return (path: target.path, name: isWebm ? nameWebm : name);
           } on PlatformException catch (e) {
-            throw TranslateException(tr('تعذّر دمج الصوت مع الفيديو: ${e.message ?? e.code}', 'Could not merge audio with video: ${e.message ?? e.code}'));
+            // فشل الدمج لا يوقف المحاولة: نجرّب الخطة التالية (نسخة جاهزة أو webm) ثم العميل التالي.
+            log.add('$cname (${v.videoResolution.height}p ${v.videoCodec}${isWebm ? ' webm' : ''}): ${tr('تعذّر دمج الصوت مع الفيديو', 'Could not merge audio with video')} - ${_short(e.message ?? e.code)}');
+            await cleanup();
           } catch (e) {
             log.add('$cname (${v.videoResolution.height}p${a == null ? ' جاهز' : ''}): ${e is TimeoutException ? 'الرابط لا يرسل بيانات' : _short(e)}');
             await cleanup();
@@ -655,6 +680,9 @@ class LinkExtractor {
         if (a == null) continue;
         for (final v in vOnly) {
           if (v.container.name != pass) continue;
+          // نعرض فقط الجودات التي يستطيع الجهاز دمجها: H.264 داخل mp4، و VP9/VP8 داخل webm.
+          final vc = v.videoCodec.toLowerCase();
+          if (pass == 'mp4' ? !(vc.startsWith('avc') || vc.startsWith('h264')) : !vc.startsWith('vp')) continue;
           final h = v.videoResolution.height;
           if (byH.containsKey(h)) continue;
           final fps = v.framerate.framesPerSecond.round();

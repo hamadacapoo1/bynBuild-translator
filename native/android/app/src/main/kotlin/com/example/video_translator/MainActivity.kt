@@ -423,8 +423,20 @@ class MainActivity : FlutterActivity() {
                 if (webm) MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
             muxer = mx
-            val vi = mx.addTrack(vEx.getTrackFormat(vt))
-            val ai = mx.addTrack(aEx.getTrackFormat(at))
+            val vFmt = vEx.getTrackFormat(vt)
+            val aFmt = aEx.getTrackFormat(at)
+            val vMime = vFmt.getString(MediaFormat.KEY_MIME) ?: "?"
+            val aMime = aFmt.getString(MediaFormat.KEY_MIME) ?: "?"
+            val vi = try {
+                mx.addTrack(vFmt)
+            } catch (e: Throwable) {
+                throw IllegalStateException("صيغة الفيديو ($vMime) غير مدعومة للدمج على جهازك: ${e.message ?: e.javaClass.simpleName}")
+            }
+            val ai = try {
+                mx.addTrack(aFmt)
+            } catch (e: Throwable) {
+                throw IllegalStateException("صيغة الصوت ($aMime) غير مدعومة للدمج على جهازك: ${e.message ?: e.javaClass.simpleName}")
+            }
             mx.start()
             started = true
             val buf = ByteBuffer.allocate(8 shl 20)
