@@ -5,10 +5,11 @@ import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'translator.dart';
+import 'settings.dart' show tr, Sfx;
 
 /// يُرمى عندما يحتاج رابط إنستجرام إلى تسجيل دخول (أو انتهت الجلسة).
 class LoginRequiredException extends TranslateException {
-  LoginRequiredException([String? msg]) : super(msg ?? 'هذا المنشور يحتاج تسجيل الدخول في إنستجرام.');
+  LoginRequiredException([String? msg]) : super(msg ?? tr('هذا المنشور يحتاج تسجيل الدخول في إنستجرام.', 'This post requires logging in to Instagram.'));
 }
 
 /// الكوكيز تُحفظ داخل WebView الخاص بالتطبيق فقط، ونقرأها من الكود الأصلي عند الحاجة.
@@ -88,7 +89,7 @@ class _InstagramLoginPageState extends State<InstagramLoginPage> {
     }
     if (manual && mounted) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('لم يكتمل تسجيل الدخول بعد.')));
+          .showSnackBar(SnackBar(content: Text(tr('لم يكتمل تسجيل الدخول بعد.', 'Login is not complete yet.'))));
     }
     return false;
   }
@@ -97,8 +98,8 @@ class _InstagramLoginPageState extends State<InstagramLoginPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('تسجيل الدخول إلى إنستجرام', style: TextStyle(fontSize: 16)),
-        actions: [TextButton(onPressed: () => _check(manual: true), child: const Text('تم'))],
+        title: Text(tr('تسجيل الدخول إلى إنستجرام', 'Log in to Instagram'), style: TextStyle(fontSize: 16)),
+        actions: [TextButton(onPressed: () => _check(manual: true), child: Text(tr('تم', 'Done')))],
         bottom: _loading
             ? const PreferredSize(preferredSize: Size.fromHeight(3), child: LinearProgressIndicator(minHeight: 3))
             : null,

@@ -159,18 +159,22 @@ class AppMenu extends StatelessWidget {
                     ),
                   ),
                 ),
-                SwitchListTile(
-                  secondary: Icon(Icons.volume_up_rounded, color: kLight),
-                  title: Text(tr('أصوات التطبيق', 'App sounds')),
-                  subtitle: Text(
-                      tr('بداية ونهاية التحميل، وبداية ونهاية الترجمة', 'Download start/end and translation start/end'),
-                      style: const TextStyle(fontSize: 12)),
-                  value: s.sounds,
-                  onChanged: (v) {
-                    s.setSounds(v);
-                    if (v) Sfx.play('dl_end');
-                  },
-                ),
+                _section(tr('الأصوات', 'Sounds')),
+                for (final e in [
+                  ('dl_start', Icons.download_rounded, tr('بداية التحميل', 'Download start')),
+                  ('dl_end', Icons.download_done_rounded, tr('نهاية التحميل', 'Download end')),
+                  ('tr_start', Icons.translate_rounded, tr('بداية الترجمة', 'Translation start')),
+                  ('tr_end', Icons.check_circle_outline_rounded, tr('نهاية الترجمة', 'Translation end')),
+                ])
+                  SwitchListTile(
+                    secondary: Icon(e.$2, color: kLight),
+                    title: Text(e.$3),
+                    value: s.soundOn[e.$1] ?? true,
+                    onChanged: (v) {
+                      s.setSound(e.$1, v);
+                      if (v) Sfx.play(e.$1, force: true);
+                    },
+                  ),
                 ListTile(
                   leading: Icon(s.hasPassword ? Icons.lock_rounded : Icons.lock_open_rounded, color: kLight),
                   title: Text(tr('كلمة سر التطبيق', 'App password')),

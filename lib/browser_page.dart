@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +13,7 @@ import 'browser_translate_btn.dart';
 import 'instagram.dart';
 import 'link_download.dart';
 import 'queue_manager.dart';
+import 'settings.dart' show Sfx, tr;
 import 'translator.dart';
 
 const _kSession = 'browser_session_v1';
@@ -29,9 +31,10 @@ enum _Stage { loading, setup, locked, ready }
 
 /// طلب ترجمة جاء من زر "ترجمه" تحت الفيديو.
 class _VtJob {
-  _VtJob(this.tab, this.page, this.url, this.title);
+  _VtJob(this.tab, this.page, this.url, this.title, {this.saveOnly = false});
   final _Tab tab;
   final String page, url, title;
+  final bool saveOnly; // زر "تحميل": حفظ في المعرض بدون ترجمة
 }
 
 class _Tab {
@@ -195,41 +198,41 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, set) => AlertDialog(
-          title: const Text('تغيير كلمة السر'),
+          title: Text(tr('تغيير كلمة السر', 'Change password')),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             TextField(
               controller: cur,
               obscureText: true,
-              decoration: const InputDecoration(labelText: 'كلمة السر الحالية'),
+              decoration: InputDecoration(labelText: tr('كلمة السر الحالية', 'Current password')),
             ),
             TextField(
               controller: nw,
               obscureText: true,
-              decoration: InputDecoration(labelText: 'كلمة السر الجديدة', errorText: err),
+              decoration: InputDecoration(labelText: tr('كلمة السر الجديدة', 'New password'), errorText: err),
             ),
           ]),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+            TextButton(onPressed: () => Navigator.pop(c, false), child: Text(tr('إلغاء', 'Cancel'))),
             FilledButton(
               onPressed: () async {
                 if (nw.text.length < BrowserLock.minLength) {
-                  set(() => err = 'لازم ${BrowserLock.minLength} أحرف على الأقل');
+                  set(() => err = tr('لازم ${BrowserLock.minLength} أحرف على الأقل', 'At least ${BrowserLock.minLength} characters'));
                   return;
                 }
                 if (!await BrowserLock.verify(cur.text)) {
-                  set(() => err = 'كلمة السر الحالية غير صحيحة');
+                  set(() => err = tr('كلمة السر الحالية غير صحيحة', 'Current password is wrong'));
                   return;
                 }
                 await BrowserLock.setPassword(nw.text);
                 if (c.mounted) Navigator.pop(c, true);
               },
-              child: const Text('حفظ'),
+              child: Text(tr('حفظ', 'Save')),
             ),
           ],
         ),
       ),
     );
-    if (ok == true) _snack('تم تغيير كلمة السر ✓');
+    if (ok == true) _snack(tr('تم تغيير كلمة السر ✓', 'Password changed ✓'));
   }
 
   // ───────────────────────── منع لقطات الشاشة ─────────────────────────
@@ -322,17 +325,20 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     } catch (_) {
       return;
     }
+    final saveOnly = m['dl'] == true;
     final page = '${m['page'] ?? ''}';
     final url = '${m['url'] ?? ''}';
     if (!page.startsWith('http') && !url.startsWith('http')) {
       _vtState(tab, 'err');
-      _snack('الصفحة دي مش مدعومة للترجمة.');
+      _snack(saveOnly ? tr('الصفحة دي مش مدعومة للتحميل.', 'This page is not supported for download.') : tr('الصفحة دي مش مدعومة للترجمة.', 'This page is not supported for translation.'));
       return;
     }
-    _vtJobs.add(_VtJob(tab, page, url, '${m['title'] ?? ''}'.trim()));
+    _vtJobs.add(_VtJob(tab, page, url, '${m['title'] ?? ''}'.trim(), saveOnly: saveOnly));
     _snack(_vtJobs.length > 1 || _vtRunning
-        ? 'أُضيف للانتظار، هيتحمّل بعد اللي قبله…'
-        : 'جارٍ تحميل الفيديو وإضافته للترجمة…');
+        ? tr('أُضيف للانتظار، هيتحمّل بعد اللي قبله…', 'Added to the wait list, it will download after the previous one…')
+        : saveOnly
+            ? tr('جارٍ تحميل الفيديو…', 'Downloading the video…')
+            : tr('جارٍ تحميل الفيديو وإضافته للترجمة…', 'Downloading the video and adding it to translation…'));
     _vtPump();
   }
 
@@ -366,9 +372,10 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
 
   Future<bool> _vtRun(_VtJob j) async {
     final dl = LinkDownloader();
-    final shown = j.title.isEmpty ? 'فيديو' : j.title;
-    void prog(double? p) => Bg.update('btr', 'جارٍ تحميل الفيديو للترجمة', shown, pct: p == null ? null : (p * 100).round());
+    final shown = j.title.isEmpty ? tr('فيديو', 'Video') : j.title;
+    void prog(double? p) => Bg.update('btr', j.saveOnly ? tr('جارٍ تحميل الفيديو', 'Downloading video') : tr('جارٍ تحميل الفيديو للترجمة', 'Downloading the video for translation'), shown, pct: p == null ? null : (p * 100).round());
     Downloaded? r;
+    Sfx.play('dl_start');
     try {
       // 1) الرابط المباشر اللي طلعناه من الصفحة
       if (j.url.startsWith('http')) {
@@ -384,30 +391,48 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
         r = await _vtFromPage(dl, j, prog);
       }
     } on LoginRequiredException catch (e) {
-      _snack('${e.message}\nسجّل دخولك من المتصفح وجرّب تاني.');
+      _snack(tr('${e.message}\nسجّل دخولك من المتصفح وجرّب تاني.', '${e.message}\nLog in from the browser and try again.'));
       return false;
     } on TranslateException catch (e) {
       _snack(e.message);
       return false;
     } catch (e) {
-      _snack('تعذّر تحميل الفيديو: $e');
+      _snack(tr('تعذّر تحميل الفيديو: $e', 'Could not download the video: $e'));
       return false;
     }
     if (r == null) return false;
+    Sfx.play('dl_end');
+    if (j.saveOnly) {
+      try {
+        final where = await LinkDownloader.saveToGallery(r.path, r.name);
+        try {
+          await File(r.path).delete(); // النسخة المؤقتة لم تعد لازمة
+        } catch (_) {}
+        Bg.done(tr('تم تحميل الفيديو', 'Video downloaded'), r.name);
+        _snack(tr('تم حفظ الفيديو في: $where', 'Video saved to: $where'));
+        return true;
+      } on TranslateException catch (e) {
+        _snack(e.message);
+        return false;
+      } catch (e) {
+        _snack(tr('تعذّر حفظ الفيديو: $e', 'Could not save the video: $e'));
+        return false;
+      }
+    }
     final lang = await _vtLang();
     final n = await QueueManager.I.add([(path: r.path, name: r.name)], lang);
     if (n > 0) {
-      Bg.done('اتضاف للطابور', r.name);
-      _snack('أُضيف الفيديو لطابور الترجمة ✓');
+      Bg.done(tr('اتضاف للطابور', 'Added to the queue'), r.name);
+      _snack(tr('أُضيف الفيديو لطابور الترجمة ✓', 'Video added to the translation queue ✓'));
     } else {
-      _snack('الفيديو ده موجود في الطابور بالفعل.');
+      _snack(tr('الفيديو ده موجود في الطابور بالفعل.', 'This video is already in the queue.'));
     }
     return true;
   }
 
   Future<Downloaded?> _vtFromPage(LinkDownloader dl, _VtJob j, void Function(double?) prog) async {
     final r = await LinkExtractor().extract(j.page);
-    if (r.options.isEmpty) throw TranslateException('لم أجد رابط فيديو في هذه الصفحة.');
+    if (r.options.isEmpty) throw TranslateException(tr('لم أجد رابط فيديو في هذه الصفحة.', 'No video link found on this page.'));
     final opt = _vtPick(r.options);
     final title = (r.title ?? j.title).trim().isEmpty ? 'video' : (r.title ?? j.title).trim();
     if (opt.video != null) {
@@ -510,7 +535,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
 
   Future<bool> _openTab({required bool incognito, String? url}) async {
     if (_tabs.length >= _maxTabs) {
-      _snack('وصلت للحد الأقصى ($_maxTabs تابات). أغلق تابًا أولًا.');
+      _snack(tr('وصلت للحد الأقصى ($_maxTabs تابات). أغلق تابًا أولًا.', 'Maximum reached ($_maxTabs tabs). Close a tab first.'));
       return false;
     }
     if (incognito) {
@@ -737,7 +762,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                 padding: const EdgeInsets.fromLTRB(20, 0, 8, 4),
                 child: Row(children: [
                   Expanded(
-                    child: Text('السجل (${_history.length})',
+                    child: Text(tr('السجل (${_history.length})', 'History (${_history.length})'),
                         style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
                   ),
                   TextButton.icon(
@@ -746,12 +771,12 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                       await _clearDialog();
                     },
                     icon: const Icon(Icons.delete_sweep_rounded),
-                    label: const Text('مسح'),
+                    label: Text(tr('مسح', 'Clear')),
                   ),
                 ]),
               ),
               if (_history.isEmpty)
-                const Padding(padding: EdgeInsets.all(32), child: Text('السجل فاضي'))
+                Padding(padding: EdgeInsets.all(32), child: Text(tr('السجل فاضي', 'History is empty')))
               else
                 Flexible(
                   child: ListView.builder(
@@ -767,7 +792,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                         subtitle: Text('$host  •  ${_fmt(h['d'])}',
                             maxLines: 1, overflow: TextOverflow.ellipsis, textDirection: TextDirection.ltr),
                         trailing: IconButton(
-                          tooltip: 'حذف من السجل',
+                          tooltip: tr('حذف من السجل', 'Delete from history'),
                           icon: const Icon(Icons.close_rounded),
                           onPressed: () {
                             _history.removeAt(i);
@@ -806,20 +831,20 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                 controlAffinity: ListTileControlAffinity.leading,
               );
           return AlertDialog(
-            title: const Text('مسح بيانات التصفح'),
+            title: Text(tr('مسح بيانات التصفح', 'Clear browsing data')),
             content: SingleChildScrollView(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                opt('سجل الصفحات', hist, (x) => hist = x),
-                opt('الكاش وتخزين المواقع', cache, (x) => cache = x),
-                opt('التابات المحفوظة', tabs, (x) => tabs = x, sub: 'يقفل التابات العادية المفتوحة ولا يرجّعها المرة الجاية'),
-                opt('الكوكيز وتسجيلات الدخول', cookies, (x) => cookies = x, sub: 'يشمل تسجيل دخول إنستجرام في التطبيق'),
+                opt(tr('سجل الصفحات', 'Page history'), hist, (x) => hist = x),
+                opt(tr('الكاش وتخزين المواقع', 'Cache and site storage'), cache, (x) => cache = x),
+                opt(tr('التابات المحفوظة', 'Saved tabs'), tabs, (x) => tabs = x, sub: tr('يقفل التابات العادية المفتوحة ولا يرجّعها المرة الجاية', 'Closes the open normal tabs and does not restore them next time')),
+                opt(tr('الكوكيز وتسجيلات الدخول', 'Cookies and logins'), cookies, (x) => cookies = x, sub: tr('يشمل تسجيل دخول إنستجرام في التطبيق', 'Includes the Instagram login inside the app')),
               ]),
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+              TextButton(onPressed: () => Navigator.pop(c, false), child: Text(tr('إلغاء', 'Cancel'))),
               FilledButton(
                 onPressed: (hist || cache || tabs || cookies) ? () => Navigator.pop(c, true) : null,
-                child: const Text('مسح'),
+                child: Text(tr('مسح', 'Clear')),
               ),
             ],
           );
@@ -865,7 +890,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
         await tmp.clearLocalStorage();
       } catch (_) {}
     }
-    _snack('تم المسح ✓');
+    _snack(tr('تم المسح ✓', 'Cleared ✓'));
   }
 
   Future<bool?> _chooseKind() {
@@ -874,23 +899,23 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       showDragHandle: true,
       builder: (c) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Padding(
+          Padding(
             padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
             child: Align(
               alignment: AlignmentDirectional.centerStart,
-              child: Text('فتح تاب جديد', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+              child: Text(tr('فتح تاب جديد', 'Open a new tab'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
             ),
           ),
           ListTile(
             leading: const Icon(Icons.tab_rounded, size: 28),
-            title: const Text('تاب عادي'),
-            subtitle: const Text('يتحفظ ويفتح تاني آخر مرة تدخل المتصفح'),
+            title: Text(tr('تاب عادي', 'Normal tab')),
+            subtitle: Text(tr('يتحفظ ويفتح تاني آخر مرة تدخل المتصفح', 'Saved and reopened the next time you enter the browser')),
             onTap: () => Navigator.pop(c, false),
           ),
           ListTile(
             leading: const Icon(Icons.visibility_off_rounded, size: 28, color: _kIncog),
-            title: const Text('تاب خفي'),
-            subtitle: const Text('مبيتحفظش، ويتمسح كل أثره (كوكيز وكاش) أول ما تقفله'),
+            title: Text(tr('تاب خفي', 'Private tab')),
+            subtitle: Text(tr('مبيتحفظش، ويتمسح كل أثره (كوكيز وكاش) أول ما تقفله', 'Not saved, and all its traces (cookies and cache) are erased when you close it')),
             onTap: () => Navigator.pop(c, true),
           ),
           const SizedBox(height: 8),
@@ -925,7 +950,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                   padding: const EdgeInsets.fromLTRB(20, 0, 8, 4),
                   child: Row(children: [
                     Expanded(
-                      child: Text('التابات (${_tabs.length})',
+                      child: Text(tr('التابات (${_tabs.length})', 'Tabs (${_tabs.length})'),
                           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
                     ),
                     if (_tabs.any((t) => t.incognito))
@@ -934,7 +959,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                           _closeAllIncognito();
                           refresh();
                         },
-                        child: const Text('إغلاق الخفية'),
+                        child: Text(tr('إغلاق الخفية', 'Close private')),
                       ),
                     FilledButton.tonalIcon(
                       onPressed: () async {
@@ -942,7 +967,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                         if (ok && sheet.mounted) Navigator.pop(sheet);
                       },
                       icon: const Icon(Icons.add_rounded),
-                      label: const Text('تاب جديد'),
+                      label: Text(tr('تاب جديد', 'New tab')),
                     ),
                   ]),
                 ),
@@ -954,7 +979,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                       final t = _tabs[i];
                       final sel = i == _ci;
                       final host = Uri.tryParse(t.pending ?? t.url)?.host ?? '';
-                      final title = t.title.isNotEmpty ? t.title : (host.isNotEmpty ? host : 'تاب جديد');
+                      final title = t.title.isNotEmpty ? t.title : (host.isNotEmpty ? host : tr('تاب جديد', 'New tab'));
                       return ListTile(
                         selected: sel,
                         selectedTileColor: Theme.of(sheet).colorScheme.primary.withValues(alpha: 0.10),
@@ -964,14 +989,14 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                         ),
                         title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(
-                          t.incognito ? 'خفي • $host' : host,
+                          t.incognito ? tr('خفي • $host', 'Private • $host') : host,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           textDirection: TextDirection.ltr,
                           textAlign: TextAlign.start,
                         ),
                         trailing: IconButton(
-                          tooltip: 'إغلاق التاب',
+                          tooltip: tr('إغلاق التاب', 'Close tab'),
                           icon: const Icon(Icons.close_rounded),
                           onPressed: () {
                             _closeTab(t);
@@ -1034,7 +1059,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     final u = (await a.controller.currentUrl()) ?? a.url;
     if (!mounted) return;
     if (!u.startsWith('http')) {
-      _snack('افتح صفحة فيها الفيديو أولًا.');
+      _snack(tr('افتح صفحة فيها الفيديو أولًا.', 'Open a page with the video first.'));
       return;
     }
     Navigator.of(context).pop(u);
@@ -1042,7 +1067,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
 
   Widget _tabsButton(Color color) {
     return IconButton(
-      tooltip: 'التابات',
+      tooltip: tr('التابات', 'Tabs'),
       onPressed: _showTabs,
       icon: Container(
         width: 26,
@@ -1066,7 +1091,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
         backgroundColor: incog ? _kIncogBar : null,
         titleSpacing: 0,
         leading: IconButton(
-          tooltip: 'إغلاق',
+          tooltip: tr('إغلاق', 'Close'),
           icon: const Icon(Icons.close_rounded),
           onPressed: () => Navigator.of(context).pop(),
         ),
@@ -1082,7 +1107,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
           enableIMEPersonalizedLearning: !incog,
           style: const TextStyle(fontSize: 14),
           decoration: InputDecoration(
-            hintText: incog ? 'بحث خفي' : 'اكتب رابطًا أو كلمة للبحث',
+            hintText: incog ? tr('بحث خفي', 'Private search') : tr('اكتب رابطًا أو كلمة للبحث', 'Type a link or a search word'),
             isDense: true,
             filled: true,
             fillColor: Colors.white.withValues(alpha: 0.08),
@@ -1093,7 +1118,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
         ),
         actions: [
           IconButton(
-            tooltip: 'تحديث',
+            tooltip: tr('تحديث', 'Refresh'),
             icon: const Icon(Icons.refresh_rounded),
             onPressed: () => a?.controller.reload(),
           ),
@@ -1121,12 +1146,12 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
           padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
           child: Row(children: [
             IconButton(
-              tooltip: 'رجوع',
+              tooltip: tr('رجوع', 'Back'),
               icon: const Icon(Icons.arrow_back_rounded),
               onPressed: (a?.canBack ?? false) ? () => a?.controller.goBack() : null,
             ),
             IconButton(
-              tooltip: 'للأمام',
+              tooltip: tr('للأمام', 'Forward'),
               icon: const Icon(Icons.arrow_forward_rounded),
               onPressed: (a?.canFwd ?? false) ? () => a?.controller.goForward() : null,
             ),
@@ -1135,21 +1160,21 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
               child: FilledButton.icon(
                 onPressed: _use,
                 icon: const Icon(Icons.download_rounded),
-                label: const Text('استخدم الرابط'),
+                label: Text(tr('استخدم الرابط', 'Use the link')),
               ),
             ),
             _tabsButton(iconColor),
             PopupMenuButton<String>(
-              tooltip: 'المزيد',
+              tooltip: tr('المزيد', 'More'),
               onSelected: _onMenu,
               itemBuilder: (_) => [
-                const PopupMenuItem(value: 'new', child: Text('تاب جديد')),
+                PopupMenuItem(value: 'new', child: Text(tr('تاب جديد', 'New tab'))),
                 if (_tabs.any((t) => t.incognito))
-                  const PopupMenuItem(value: 'closeIncog', child: Text('إغلاق كل التابات الخفية')),
-                const PopupMenuItem(value: 'history', child: Text('السجل')),
-                const PopupMenuItem(value: 'clear', child: Text('مسح بيانات التصفح')),
-                const PopupMenuItem(value: 'lock', child: Text('قفل المتصفح الآن')),
-                const PopupMenuItem(value: 'pw', child: Text('تغيير كلمة السر')),
+                  PopupMenuItem(value: 'closeIncog', child: Text(tr('إغلاق كل التابات الخفية', 'Close all private tabs'))),
+                PopupMenuItem(value: 'history', child: Text(tr('السجل', 'History'))),
+                PopupMenuItem(value: 'clear', child: Text(tr('مسح بيانات التصفح', 'Clear browsing data'))),
+                PopupMenuItem(value: 'lock', child: Text(tr('قفل المتصفح الآن', 'Lock the browser now'))),
+                PopupMenuItem(value: 'pw', child: Text(tr('تغيير كلمة السر', 'Change password'))),
               ],
             ),
           ]),

@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'settings.dart' show tr, Sfx;
 
 /// كلمة سر المتصفح: لا تُحفظ نصًّا، بل ناتج اشتقاق SHA-256 مكرّر مع ملح عشوائي.
 class BrowserLock {
@@ -121,11 +122,11 @@ class _BrowserLockViewState extends State<BrowserLockView> {
     final a = _p1.text;
     if (widget.setup) {
       if (a.length < BrowserLock.minLength) {
-        setState(() => _err = 'كلمة السر لازم تكون ${BrowserLock.minLength} أحرف على الأقل');
+        setState(() => _err = tr('كلمة السر لازم تكون ${BrowserLock.minLength} أحرف على الأقل', 'The password must be at least ${BrowserLock.minLength} characters'));
         return;
       }
       if (a != _p2.text) {
-        setState(() => _err = 'كلمتا السر غير متطابقتين');
+        setState(() => _err = tr('كلمتا السر غير متطابقتين', 'Passwords do not match'));
         return;
       }
       setState(() {
@@ -157,7 +158,7 @@ class _BrowserLockViewState extends State<BrowserLockView> {
     }
     setState(() {
       _busy = false;
-      _err = 'كلمة السر غير صحيحة';
+      _err = tr('كلمة السر غير صحيحة', 'Wrong password');
       _p1.clear();
     });
   }
@@ -166,14 +167,14 @@ class _BrowserLockViewState extends State<BrowserLockView> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('نسيت كلمة السر؟'),
-        content: const Text(
-          'لا يمكن استرجاعها. لو كمّلت هيتم مسح كل التابات المحفوظة وبيانات التصفح '
-          '(الكوكيز وتسجيلات الدخول، بما فيها تسجيل دخول إنستجرام) ثم تعيّن كلمة سر جديدة.',
+        title: Text(tr('نسيت كلمة السر؟', 'Forgot the password?')),
+        content: Text(
+          tr('لا يمكن استرجاعها. لو كمّلت هيتم مسح كل التابات المحفوظة وبيانات التصفح '
+          '(الكوكيز وتسجيلات الدخول، بما فيها تسجيل دخول إنستجرام) ثم تعيّن كلمة سر جديدة.', 'It cannot be recovered. If you continue, all saved tabs and browsing data (cookies and logins, including the Instagram login) will be erased, then you set a new password.'),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('مسح وإعادة تعيين')),
+          TextButton(onPressed: () => Navigator.pop(c, false), child: Text(tr('إلغاء', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(tr('مسح وإعادة تعيين', 'Erase and reset'))),
         ],
       ),
     );
@@ -191,11 +192,11 @@ class _BrowserLockViewState extends State<BrowserLockView> {
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
-          tooltip: 'إغلاق',
+          tooltip: tr('إغلاق', 'Close'),
           icon: const Icon(Icons.close_rounded),
           onPressed: widget.onClose,
         ),
-        title: const Text('المتصفح', style: TextStyle(fontSize: 16)),
+        title: Text(tr('المتصفح', 'Browser'), style: TextStyle(fontSize: 16)),
       ),
       body: SafeArea(
         child: Center(
@@ -210,14 +211,14 @@ class _BrowserLockViewState extends State<BrowserLockView> {
                   Icon(Icons.lock_rounded, size: 56, color: scheme.primary),
                   const SizedBox(height: 14),
                   Text(
-                    widget.setup ? 'عيّن كلمة سر للمتصفح' : 'المتصفح محمي بكلمة سر',
+                    widget.setup ? tr('عيّن كلمة سر للمتصفح', 'Set a browser password') : tr('المتصفح محمي بكلمة سر', 'The browser is password protected'),
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   if (widget.setup) ...[
                     const SizedBox(height: 6),
                     Text(
-                      'هتحتاجها كل مرة تفتح فيها المتصفح، وبعد ما تسيب التطبيق أكتر من 30 ثانية.',
+                      tr('هتحتاجها كل مرة تفتح فيها المتصفح، وبعد ما تسيب التطبيق أكتر من 30 ثانية.', 'You will need it every time you open the browser, and after leaving the app for more than 30 seconds.'),
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
@@ -234,7 +235,7 @@ class _BrowserLockViewState extends State<BrowserLockView> {
                       if (!widget.setup) _submit();
                     },
                     decoration: InputDecoration(
-                      labelText: widget.setup ? 'كلمة السر' : 'كلمة السر',
+                      labelText: widget.setup ? tr('كلمة السر', 'Password') : tr('كلمة السر', 'Password'),
                       border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
                         icon: Icon(_show ? Icons.visibility_off_rounded : Icons.visibility_rounded),
@@ -251,8 +252,8 @@ class _BrowserLockViewState extends State<BrowserLockView> {
                       autocorrect: false,
                       textInputAction: TextInputAction.done,
                       onSubmitted: (_) => _submit(),
-                      decoration: const InputDecoration(
-                        labelText: 'أعد كتابة كلمة السر',
+                      decoration: InputDecoration(
+                        labelText: tr('أعد كتابة كلمة السر', 'Re-enter the password'),
                         border: OutlineInputBorder(),
                       ),
                     ),
@@ -264,7 +265,7 @@ class _BrowserLockViewState extends State<BrowserLockView> {
                   if (wait > 0) ...[
                     const SizedBox(height: 10),
                     Text(
-                      'محاولات كتير غلط. استنى $wait ثانية.',
+                      tr('محاولات كتير غلط. استنى $wait ثانية.', 'Too many wrong attempts. Wait $wait seconds.'),
                       textAlign: TextAlign.center,
                       style: TextStyle(color: scheme.error),
                     ),
@@ -276,11 +277,11 @@ class _BrowserLockViewState extends State<BrowserLockView> {
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: _busy
                           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                          : Text(widget.setup ? 'حفظ وفتح المتصفح' : 'فتح'),
+                          : Text(widget.setup ? tr('حفظ وفتح المتصفح', 'Save and open the browser') : tr('فتح', 'Open')),
                     ),
                   ),
                   if (!widget.setup)
-                    TextButton(onPressed: _forgot, child: const Text('نسيت كلمة السر؟')),
+                    TextButton(onPressed: _forgot, child: Text(tr('نسيت كلمة السر؟', 'Forgot the password?'))),
                 ],
               ),
             ),

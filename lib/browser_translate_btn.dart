@@ -1,28 +1,52 @@
 /// سكربت يُحقن في صفحات المتصفح الداخلي: يرسم زر "ترجمه" تحت الفيديو الشغّال،
 /// وعند الضغط عليه يرسل (رابط الفيديو المباشر إن وُجد + رابط الصفحة + العنوان)
 /// إلى قناة VT في تطبيق فلاتر ليحمّله ويضيفه لطابور الترجمة.
-const kVtJs = r'''
+import 'settings.dart' show tr;
+
+/// النص بعد استبدال العناوين حسب لغة التطبيق.
+String get kVtJs => _kVtJsRaw
+    .replaceAll('__BTN__', tr('ترجمه', 'Translate'))
+    .replaceAll('__DL__', tr('تحميل', 'Download'))
+    .replaceAll('__BUSY__', tr('جارٍ التحضير…', 'Preparing…'))
+    .replaceAll('__OKT__', tr('أُضيف للطابور', 'Added to queue'))
+    .replaceAll('__OKD__', tr('تم التحميل', 'Downloaded'))
+    .replaceAll('__ERT__', tr('تعذّرت الإضافة', 'Could not add'))
+    .replaceAll('__ERD__', tr('تعذّر التحميل', 'Download failed'));
+
+const _kVtJsRaw = r'''
 (function () {
   if (window.__vtInit) return;
   window.__vtInit = true;
 
-  var btn = null, target = null, busy = false, resetT = null;
-  var LABEL = '\uD83C\uDF10 ترجمه';
+  var btn = null, bT = null, bD = null, curDl = false, target = null, busy = false, resetT = null;
+  var LABEL = '\uD83C\uDF10 __BTN__';
+  var LABEL_DL = '\u2B07 __DL__';
   var MEDIA = /\.(mp4|webm|mkv|mov|m4v)(?![A-Za-z0-9_])/i;
 
   function isHttp(u) { return !!u && /^https?:/i.test(u); }
 
-  function mk() {
+  function mkBtn(bg, txt) {
     var b = document.createElement('div');
-    b.id = '__vt_btn';
-    b.textContent = LABEL;
+    b.textContent = txt;
     b.setAttribute('style',
-      'position:fixed;z-index:2147483647;display:none;padding:9px 20px;border-radius:22px;' +
-      'background:#6750A4;color:#fff;font:600 15px/1.2 system-ui,sans-serif;' +
-      'box-shadow:0 2px 10px rgba(0,0,0,.5);direction:rtl;white-space:nowrap;' +
+      'padding:9px 18px;border-radius:22px;background:' + bg + ';color:#fff;' +
+      'font:600 15px/1.2 system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.5);' +
       'user-select:none;-webkit-user-select:none;touch-action:manipulation;cursor:pointer;');
-    b.addEventListener('click', onTap, true);
     return b;
+  }
+
+  function mk() {
+    var box = document.createElement('div');
+    box.id = '__vt_btn';
+    box.setAttribute('style',
+      'position:fixed;z-index:2147483647;display:none;gap:8px;direction:rtl;white-space:nowrap;');
+    bT = mkBtn('#6750A4', LABEL);
+    bD = mkBtn('#2E7D32', LABEL_DL);
+    bT.addEventListener('click', function (e) { onTap(e, false); }, true);
+    bD.addEventListener('click', function (e) { onTap(e, true); }, true);
+    box.appendChild(bT);
+    box.appendChild(bD);
+    return box;
   }
 
   function vis(v) {
@@ -55,7 +79,7 @@ const kVtJs = r'''
       try { host.appendChild(btn); } catch (e) { return; }
     }
     var s = vis(v), r = s.r;
-    btn.style.display = 'block';
+    btn.style.display = 'flex';
     var bw = btn.offsetWidth || 110, bh = btn.offsetHeight || 36;
     var cx = (Math.max(r.left, 0) + Math.min(r.right, innerWidth)) / 2;
     var left = Math.max(8, Math.min(innerWidth - bw - 8, cx - bw / 2));
@@ -69,7 +93,8 @@ const kVtJs = r'''
     btn.style.top = top + 'px';
   }
 
-  function setLabel(t) { if (btn) btn.textContent = t; }
+  function setLabel(t, dl) { var x = dl ? bD : bT; if (x) x.textContent = t; }
+  function resetLabels() { setLabel(LABEL, false); setLabel(LABEL_DL, true); }
 
   function elementUrls(v) {
     var out = [];
@@ -100,20 +125,21 @@ const kVtJs = r'''
     return res;
   }
 
-  function onTap(ev) {
+  function onTap(ev, dl) {
     ev.preventDefault();
     ev.stopPropagation();
     if (busy || !target) return;
+    curDl = !!dl;
     var src = target.currentSrc || target.src || '';
     var blob = /^blob:/i.test(src);
     var url = elementUrls(target)[0] || '';
     if (!url && !blob) url = perfUrls()[0] || '';
     busy = true;
     clearTimeout(resetT);
-    setLabel('\u23F3 جارٍ التحضير…');
+    setLabel('\u23F3 __BUSY__', curDl);
     try {
       VT.postMessage(JSON.stringify({
-        page: location.href, url: url, title: document.title || '', blob: blob
+        page: location.href, url: url, title: document.title || '', blob: blob, dl: curDl
       }));
     } catch (e) {
       window.__vtState('err');
@@ -123,10 +149,10 @@ const kVtJs = r'''
   // يستدعيها التطبيق عند انتهاء المهمة: busy | ok | err
   window.__vtState = function (s) {
     clearTimeout(resetT);
-    if (s === 'busy') { busy = true; setLabel('\u23F3 جارٍ التحضير…'); return; }
+    if (s === 'busy') { busy = true; setLabel('\u23F3 __BUSY__', curDl); return; }
     busy = false;
-    setLabel(s === 'ok' ? '\u2713 أُضيف للطابور' : '\u2717 تعذّرت الإضافة');
-    resetT = setTimeout(function () { setLabel(LABEL); }, 3000);
+    setLabel(s === 'ok' ? (curDl ? '\u2713 __OKD__' : '\u2713 __OKT__') : (curDl ? '\u2717 __ERD__' : '\u2717 __ERT__'), curDl);
+    resetT = setTimeout(resetLabels, 3000);
   };
 
   setInterval(place, 700);

@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'background.dart';
-import 'settings.dart' show Sfx;
+import 'settings.dart' show Sfx, tr;
 import 'translator.dart';
 
 enum QStatus { waiting, running, done, error }
@@ -174,13 +174,18 @@ class QueueManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool _fatal(String m) => m.contains('مفتاح') || m.contains('حدّ الاستخدام') || m.contains('لا يوجد اتصال');
+  bool _fatal(String m) => m.contains('مفتاح') ||
+      m.contains('حدّ الاستخدام') ||
+      m.contains('لا يوجد اتصال') ||
+      m.contains('API key') ||
+      m.contains('usage limit') ||
+      m.contains('No internet connection');
 
   Future<void> _loop() async {
     _running = true;
     _stop = false;
     pauseReason = null;
-    Bg.update('queue', 'ترجمة الطابور', 'جارٍ التحضير…'); // يبقي الخدمة الأمامية شغّالة دون انقطاع
+    Bg.update('queue', tr('ترجمة الطابور', 'Queue translation'), tr('جارٍ التحضير…', 'Preparing…')); // يبقي الخدمة الأمامية شغّالة دون انقطاع
     notifyListeners();
     try {
       while (!_stop) {
@@ -199,14 +204,14 @@ class QueueManager extends ChangeNotifier {
         await _save();
         notifyListeners();
 
-        final tr = Translator(kDefaultApiKey.trim());
-        Bg.update('queue', 'ترجمة الطابور', '${cur.name} • المتبقي بعده: $waitingCount');
+        final trn = Translator(kDefaultApiKey.trim());
+        Bg.update('queue', tr('ترجمة الطابور', 'Queue translation'), tr('${cur.name} • المتبقي بعده: $waitingCount', '${cur.name} • remaining after it: $waitingCount'));
         try {
           if (!await File(cur.path).exists()) {
-            throw TranslateException('ملف الفيديو لم يعد موجودًا (ربما حُذفت نسخته المؤقتة).');
+            throw TranslateException(tr('ملف الفيديو لم يعد موجودًا (ربما حُذفت نسخته المؤقتة).', 'The video file no longer exists (its temporary copy may have been deleted).'));
           }
           final lang = kLangs.firstWhere((l) => l.code == cur.langCode, orElse: () => kLangs.first);
-          await tr.run(
+          await trn.run(
             path: cur.path,
             lang: lang,
             name: cur.name,
@@ -215,7 +220,7 @@ class QueueManager extends ChangeNotifier {
               cur.done = done;
               cur.total = total;
               cur.cues = cues.length;
-              Bg.update('queue', 'ترجمة الطابور • المتبقي بعده: $waitingCount', '${cur.name} • $done/$total',
+              Bg.update('queue', tr('ترجمة الطابور • المتبقي بعده: $waitingCount', 'Queue translation • remaining after it: $waitingCount'), '${cur.name} • $done/$total',
                   pct: total > 0 ? (done * 100 / total).round() : null);
               notifyListeners();
             },
@@ -242,9 +247,9 @@ class QueueManager extends ChangeNotifier {
           }
         } catch (e) {
           cur.status = QStatus.error;
-          cur.error = 'خطأ غير متوقع: $e';
+          cur.error = tr('خطأ غير متوقع: $e', 'Unexpected error: $e');
         } finally {
-          tr.close();
+          trn.close();
         }
         await _save();
         notifyListeners();
@@ -254,7 +259,7 @@ class QueueManager extends ChangeNotifier {
       _stop = false;
       await Bg.end('queue');
       if (doneCount > 0 && waitingCount == 0) {
-        Bg.done('اكتملت الترجمة', 'تمت ترجمة $doneCount فيديو${errorCount > 0 ? ' • فشل $errorCount' : ''}');
+        Bg.done(tr('اكتملت الترجمة', 'Translation complete'), tr('تمت ترجمة $doneCount فيديو${errorCount > 0 ? ' • فشل $errorCount' : ''}', '$doneCount video(s) translated${errorCount > 0 ? ' • $errorCount failed' : ''}'));
       }
       notifyListeners();
     }

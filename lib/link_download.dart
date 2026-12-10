@@ -9,10 +9,11 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import 'instagram.dart';
 import 'translator.dart';
+import 'settings.dart' show tr, Sfx;
 
 typedef Downloaded = ({String path, String name});
 
-const _noNet = 'لا يوجد اتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة.';
+String get _noNet => tr('لا يوجد اتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة.', 'No internet connection. Check the network and try again.');
 const _ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
 
@@ -35,7 +36,7 @@ class LinkDownloader {
     if (!text.contains('://')) text = 'https://$text';
     final uri = Uri.tryParse(text);
     if (uri == null || uri.host.isEmpty || !uri.host.contains('.')) {
-      throw TranslateException('الرابط غير صحيح. الصق رابط الفيديو كاملًا.');
+      throw TranslateException(tr('الرابط غير صحيح. الصق رابط الفيديو كاملًا.', 'The link is invalid. Paste the full video link.'));
     }
     final dir = await getTemporaryDirectory();
     try {
@@ -46,7 +47,7 @@ class LinkDownloader {
     } on http.ClientException {
       throw TranslateException(_noNet);
     } on TimeoutException {
-      throw TranslateException('انتهت مهلة الاتصال بالرابط.');
+      throw TranslateException(tr('انتهت مهلة الاتصال بالرابط.', 'The connection to the link timed out.'));
     }
   }
 
@@ -85,7 +86,7 @@ class LinkDownloader {
         }
         if (got < 1024) {
           if (await part.exists()) await part.delete();
-          throw TranslateException('الملف الذي تم تحميله فارغ أو غير صالح.');
+          throw TranslateException(tr('الملف الذي تم تحميله فارغ أو غير صالح.', 'The downloaded file is empty or invalid.'));
         }
         await part.rename(file.path);
         return (path: file.path, name: name);
@@ -94,15 +95,15 @@ class LinkDownloader {
       if (referer != null && referer.isNotEmpty) req.headers['Referer'] = referer;
       final resp = await client.send(req).timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
-        throw TranslateException('تعذّر تحميل الرابط (رمز ${resp.statusCode}). تأكد أنه رابط مباشر لملف فيديو.');
+        throw TranslateException(tr('تعذّر تحميل الرابط (رمز ${resp.statusCode}). تأكد أنه رابط مباشر لملف فيديو.', 'Could not download the link (code ${resp.statusCode}). Make sure it is a direct link to a video file.'));
       }
       final ct = (resp.headers['content-type'] ?? '').toLowerCase();
       if (ct.contains('text/html') || ct.contains('json')) {
         throw TranslateException(
-            'هذا الرابط صفحة ويب وليس ملف فيديو مباشرًا. استخدم رابط يوتيوب أو رابطًا ينتهي بـ .mp4 مثلًا.');
+            tr('هذا الرابط صفحة ويب وليس ملف فيديو مباشرًا. استخدم رابط يوتيوب أو رابطًا ينتهي بـ .mp4 مثلًا.', 'This link is a web page, not a direct video file. Use a YouTube link or a link ending in .mp4, for example.'));
       }
       if (ct.contains('mpegurl')) {
-        throw TranslateException('روابط البث المباشر (m3u8) غير مدعومة.');
+        throw TranslateException(tr('روابط البث المباشر (m3u8) غير مدعومة.', 'Live stream links (m3u8) are not supported.'));
       }
       final total = resp.contentLength;
       final sink = part.openWrite();
@@ -127,7 +128,7 @@ class LinkDownloader {
       }
       if (got < 1024) {
         if (await part.exists()) await part.delete();
-        throw TranslateException('الملف الذي تم تحميله فارغ أو غير صالح.');
+        throw TranslateException(tr('الملف الذي تم تحميله فارغ أو غير صالح.', 'The downloaded file is empty or invalid.'));
       }
       await part.rename(file.path);
       return (path: file.path, name: name);
@@ -151,7 +152,7 @@ class LinkDownloader {
       final where = await _ch.invokeMethod<String>('save', {'path': path, 'name': n});
       return where ?? n;
     } on PlatformException catch (e) {
-      throw TranslateException('تعذّر حفظ الفيديو: ${e.message ?? e.code}');
+      throw TranslateException(tr('تعذّر حفظ الفيديو: ${e.message ?? e.code}', 'Could not save the video: ${e.message ?? e.code}'));
     }
   }
 
@@ -220,11 +221,11 @@ class LinkDownloader {
       await part.rename(out.path);
       return (path: out.path, name: name);
     } on PlatformException catch (e) {
-      throw TranslateException('تعذّر دمج الصوت مع الفيديو: ${e.message ?? e.code}');
+      throw TranslateException(tr('تعذّر دمج الصوت مع الفيديو: ${e.message ?? e.code}', 'Could not merge audio with video: ${e.message ?? e.code}'));
     } on TimeoutException {
-      throw TranslateException('توقّف التحميل: يوتيوب لا يرسل بيانات لهذه الجودة.');
+      throw TranslateException(tr('توقّف التحميل: يوتيوب لا يرسل بيانات لهذه الجودة.', 'Download stopped: YouTube is not sending data for this quality.'));
     } on YoutubeExplodeException catch (e) {
-      throw TranslateException('تعذّر تحميل الجودة من يوتيوب: ${e.message}');
+      throw TranslateException(tr('تعذّر تحميل الجودة من يوتيوب: ${e.message}', 'Could not download this quality from YouTube: ${e.message}'));
     } on SocketException {
       throw TranslateException(_noNet);
     } on http.ClientException {
@@ -256,7 +257,7 @@ class LinkDownloader {
         final resp = await client.send(req).timeout(const Duration(seconds: 30));
         if (resp.statusCode == 416) break;
         if (resp.statusCode != 200 && resp.statusCode != 206) {
-          throw TranslateException('تعذّر تحميل الرابط (رمز ${resp.statusCode}). قد يكون الرابط انتهت صلاحيته، استخرجه من جديد.');
+          throw TranslateException(tr('تعذّر تحميل الرابط (رمز ${resp.statusCode}). قد يكون الرابط انتهت صلاحيته، استخرجه من جديد.', 'Could not download the link (code ${resp.statusCode}). The link may have expired, extract it again.'));
         }
         final cr = resp.headers['content-range'];
         if (cr != null && cr.contains('/')) {
@@ -297,7 +298,7 @@ class LinkDownloader {
 
       final manifest = await yt.videos.streamsClient.getManifest(video.id);
       if (manifest.muxed.isEmpty) {
-        throw TranslateException('لا توجد نسخة قابلة للتحميل لهذا الفيديو.');
+        throw TranslateException(tr('لا توجد نسخة قابلة للتحميل لهذا الفيديو.', 'There is no downloadable version of this video.'));
       }
       final info = manifest.muxed.withHighestBitrate();
       final total = info.size.totalBytes;
@@ -328,7 +329,7 @@ class LinkDownloader {
       try {
         if (part != null && await part.exists()) await part.delete();
       } catch (_) {}
-      throw TranslateException('تعذّر جلب الفيديو من يوتيوب: ${e.message}');
+      throw TranslateException(tr('تعذّر جلب الفيديو من يوتيوب: ${e.message}', 'Could not fetch the video from YouTube: ${e.message}'));
     } catch (_) {
       try {
         if (part != null && await part.exists()) await part.delete();
@@ -434,7 +435,7 @@ class LinkExtractor {
       if (referer != null) 'Referer': referer,
     }).timeout(const Duration(seconds: 20));
     if (r.statusCode != 200) {
-      throw TranslateException('تعذّر فتح الصفحة (رمز ${r.statusCode}).');
+      throw TranslateException(tr('تعذّر فتح الصفحة (رمز ${r.statusCode}).', 'Could not open the page (code ${r.statusCode}).'));
     }
     return utf8
         .decode(r.bodyBytes, allowMalformed: true)
@@ -585,7 +586,7 @@ class LinkExtractor {
             () => (
                   label: '${h}p',
                   url: s.url.toString(),
-                  info: 'صوت وصورة معًا • ${mb(s.size.totalBytes)} MB • ${s.container.name}',
+                  info: tr('صوت وصورة معًا • ${mb(s.size.totalBytes)} MB • ${s.container.name}', 'Video and audio together • ${mb(s.size.totalBytes)} MB • ${s.container.name}'),
                   key: '${video.id.value}_${h}p',
                   video: s,
                   audio: null,
@@ -603,18 +604,18 @@ class LinkExtractor {
           byH[h] = (
             label: fps > 30 ? '${h}p$fps' : '${h}p',
             url: v.url.toString(),
-            info: 'صورة وصوت منفصلان يُدمجان تلقائيًا • ${mb(v.size.totalBytes + a.size.totalBytes)} MB • $pass',
+            info: tr('صورة وصوت منفصلان يُدمجان تلقائيًا • ${mb(v.size.totalBytes + a.size.totalBytes)} MB • $pass', 'Separate video and audio, merged automatically • ${mb(v.size.totalBytes + a.size.totalBytes)} MB • $pass'),
             key: '${video.id.value}_${h}p',
             video: v,
             audio: a,
           );
         }
       }
-      if (byH.isEmpty) throw TranslateException('لا توجد نسخة قابلة للتحميل لهذا الفيديو.');
+      if (byH.isEmpty) throw TranslateException(tr('لا توجد نسخة قابلة للتحميل لهذا الفيديو.', 'There is no downloadable version of this video.'));
       final hs = byH.keys.toList()..sort((a, b) => b.compareTo(a));
       return (page: text, title: video.title, options: [for (final h in hs) byH[h]!]);
     } on YoutubeExplodeException catch (e) {
-      throw TranslateException('تعذّر جلب الفيديو من يوتيوب: ${e.message}');
+      throw TranslateException(tr('تعذّر جلب الفيديو من يوتيوب: ${e.message}', 'Could not fetch the video from YouTube: ${e.message}'));
     } on SocketException {
       throw TranslateException(_noNet);
     } on http.ClientException {
@@ -653,7 +654,7 @@ class LinkExtractor {
   Future<({String page, String? title, List<Quality> options})> _instagram(Uri uri) async {
     final id = _igMediaId(uri);
     if (id == null) {
-      throw TranslateException('رابط إنستجرام غير مدعوم. استخدم رابط منشور أو ريلز أو ستوري.');
+      throw TranslateException(tr('رابط إنستجرام غير مدعوم. استخدم رابط منشور أو ريلز أو ستوري.', 'This Instagram link is not supported. Use a post, reel or story link.'));
     }
     final cookies = await InstagramAuth.cookies();
     final loggedIn = cookies.contains('sessionid=');
@@ -697,21 +698,21 @@ class LinkExtractor {
     } on http.ClientException {
       throw TranslateException(_noNet);
     } on TimeoutException {
-      throw TranslateException('انتهت مهلة الاتصال بإنستجرام.');
+      throw TranslateException(tr('انتهت مهلة الاتصال بإنستجرام.', 'The connection to Instagram timed out.'));
     }
 
     if (data == null) {
       if (!loggedIn) throw LoginRequiredException();
       if (needLogin) {
-        throw LoginRequiredException('انتهت جلسة إنستجرام أو الحساب لا يملك صلاحية لهذا المنشور. سجّل الدخول من جديد.');
+        throw LoginRequiredException(tr('انتهت جلسة إنستجرام أو الحساب لا يملك صلاحية لهذا المنشور. سجّل الدخول من جديد.', 'The Instagram session expired or the account has no access to this post. Log in again.'));
       }
-      if (notFound) throw TranslateException('المنشور غير موجود، أو هو خاص ولا يتابعه حسابك.');
-      throw TranslateException('تعذّر جلب بيانات المنشور من إنستجرام.');
+      if (notFound) throw TranslateException(tr('المنشور غير موجود، أو هو خاص ولا يتابعه حسابك.', 'The post does not exist, or it is private and your account does not follow it.'));
+      throw TranslateException(tr('تعذّر جلب بيانات المنشور من إنستجرام.', 'Could not fetch the post data from Instagram.'));
     }
 
     final items = data['items'];
     if (items is! List || items.isEmpty || items.first is! Map) {
-      throw TranslateException('لم أجد بيانات لهذا المنشور.');
+      throw TranslateException(tr('لم أجد بيانات لهذا المنشور.', 'No data found for this post.'));
     }
     final item = items.first as Map;
     var versions = item['video_versions'];
@@ -724,7 +725,7 @@ class LinkExtractor {
       }
     }
     if (versions is! List || versions.isEmpty) {
-      throw TranslateException('هذا المنشور لا يحتوي على فيديو (صورة فقط).');
+      throw TranslateException(tr('هذا المنشور لا يحتوي على فيديو (صورة فقط).', 'This post has no video (image only).'));
     }
     final byH = <int, Quality>{};
     for (final v in versions) {
@@ -734,15 +735,15 @@ class LinkExtractor {
       byH.putIfAbsent(
           h,
           () => (
-                label: h > 0 ? '${h}p' : 'الجودة الأصلية',
+                label: h > 0 ? '${h}p' : tr('الجودة الأصلية', 'Original quality'),
                 url: v['url'].toString(),
-                info: 'إنستجرام • ${w}x$h',
+                info: tr('إنستجرام • ${w}x$h', 'Instagram • ${w}x$h'),
                 key: '',
                 video: null,
                 audio: null,
               ));
     }
-    if (byH.isEmpty) throw TranslateException('لم أجد رابط فيديو في هذا المنشور.');
+    if (byH.isEmpty) throw TranslateException(tr('لم أجد رابط فيديو في هذا المنشور.', 'No video link found in this post.'));
     final hs = byH.keys.toList()..sort((a, b) => b.compareTo(a));
 
     String? title;
@@ -760,7 +761,7 @@ class LinkExtractor {
     if (!text.contains('://')) text = 'https://$text';
     final uri = Uri.tryParse(text);
     if (uri == null || uri.host.isEmpty || !uri.host.contains('.')) {
-      throw TranslateException('الرابط غير صحيح. الصق رابط الصفحة كاملًا.');
+      throw TranslateException(tr('الرابط غير صحيح. الصق رابط الصفحة كاملًا.', 'The link is invalid. Paste the full page link.'));
     }
     if (_isYoutube(uri)) return _youtube(text);
     if (_isInstagram(uri)) return _instagram(uri);
@@ -786,12 +787,12 @@ class LinkExtractor {
     } on http.ClientException {
       throw TranslateException(_noNet);
     } on TimeoutException {
-      throw TranslateException('انتهت مهلة فتح الصفحة.');
+      throw TranslateException(tr('انتهت مهلة فتح الصفحة.', 'Opening the page timed out.'));
     }
     if (found.isEmpty) {
       throw TranslateException(hls.isNotEmpty
-          ? 'وجدت الفيديو كبثّ مباشر (m3u8) وهو غير مدعوم حاليًا.'
-          : 'لم أجد رابط فيديو مباشر في هذه الصفحة. قد يكون الفيديو يُحمَّل بالجافاسكربت أو يحتاج تسجيل دخول.');
+          ? tr('وجدت الفيديو كبثّ مباشر (m3u8) وهو غير مدعوم حاليًا.', 'The video was found as a live stream (m3u8), which is not supported yet.')
+          : tr('لم أجد رابط فيديو مباشر في هذه الصفحة. قد يكون الفيديو يُحمَّل بالجافاسكربت أو يحتاج تسجيل دخول.', 'No direct video link found on this page. The video may be loaded by JavaScript or require login.'));
     }
     final list = found.values.toList()
       ..sort((a, b) => a.tier != b.tier ? a.tier.compareTo(b.tier) : a.order.compareTo(b.order));
@@ -831,7 +832,7 @@ class LinkExtractor {
       page: uri.toString(),
       title: title,
       options: [
-        (label: pick.q != null ? '${pick.q}p' : 'الجودة الأصلية', url: pick.url, info: '', key: '', video: null, audio: null)
+        (label: pick.q != null ? '${pick.q}p' : tr('الجودة الأصلية', 'Original quality'), url: pick.url, info: '', key: '', video: null, audio: null)
       ],
     );
   }

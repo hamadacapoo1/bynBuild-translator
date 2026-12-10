@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'settings.dart' show tr, Sfx;
 
 /// مفتاح API المدمج في التطبيق (Groq). لتغييره عدّل القيمة أدناه ثم أعد البناء.
 const kDefaultApiKey = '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';
@@ -216,7 +217,7 @@ class Translator {
     if (done > 0) onProgress(List.of(cues), done, chunks());
 
     if (!_busy.add(cache.path)) {
-      throw TranslateException('هذا الفيديو قيد الترجمة بالفعل (في الطابور أو في شاشة أخرى).');
+      throw TranslateException(tr('هذا الفيديو قيد الترجمة بالفعل (في الطابور أو في شاشة أخرى).', 'This video is already being translated (in the queue or on another screen).'));
     }
     final wavPath = '${tmp.path}/vt_chunk_${cache.path.hashCode.abs()}.wav';
     try {
@@ -235,10 +236,10 @@ class Translator {
           if (t != null && t > 0) total = t;
         } on PlatformException catch (e) {
           if (e.code == 'NO_AUDIO') {
-            throw TranslateException('هذا الفيديو لا يحتوي على مسار صوت.');
+            throw TranslateException(tr('هذا الفيديو لا يحتوي على مسار صوت.', 'This video has no audio track.'));
           }
           throw TranslateException(
-              'تعذّر قراءة الصوت من الفيديو (${e.message ?? e.code}). قد يكون ترميز الصوت غير مدعوم على جهازك.');
+              tr('تعذّر قراءة الصوت من الفيديو (${e.message ?? e.code}). قد يكون ترميز الصوت غير مدعوم على جهازك.', 'Could not read the audio from the video (${e.message ?? e.code}). The audio codec may not be supported on your device.'));
         }
         if (cancelled()) return;
 
@@ -338,11 +339,11 @@ class Translator {
                 )
                 .timeout(const Duration(minutes: 5));
           } on SocketException {
-            throw TranslateException('لا يوجد اتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة.');
+            throw TranslateException(tr('لا يوجد اتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة.', 'No internet connection. Check the network and try again.'));
           } on http.ClientException {
-            throw TranslateException('لا يوجد اتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة.');
+            throw TranslateException(tr('لا يوجد اتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة.', 'No internet connection. Check the network and try again.'));
           } on TimeoutException {
-            lastErr = 'انتهت مهلة الاتصال بالخدمة.';
+            lastErr = tr('انتهت مهلة الاتصال بالخدمة.', 'The connection to the service timed out.');
             continue;
           }
 
@@ -368,7 +369,7 @@ class Translator {
             keyErr = lastErr;
             break models;
           }
-          throw TranslateException('خطأ من الخدمة $lastErr');
+          throw TranslateException(tr('خطأ من الخدمة $lastErr', 'Service error $lastErr'));
         }
       }
       if (keyErr == null) break;
@@ -378,12 +379,12 @@ class Translator {
         _modelIdx = 0;
         continue;
       }
-      throw TranslateException('مفتاح API غير صالح أو غير مفعّل.\n$keyErr');
+      throw TranslateException(tr('مفتاح API غير صالح أو غير مفعّل.\n$keyErr', 'The API key is invalid or not enabled.\n$keyErr'));
     }
     if (quota) {
-      throw TranslateException('تم تجاوز حدّ الاستخدام المسموح لمفتاح API. انتظر قليلًا ثم اضغط إعادة المحاولة.');
+      throw TranslateException(tr('تم تجاوز حدّ الاستخدام المسموح لمفتاح API. انتظر قليلًا ثم اضغط إعادة المحاولة.', 'The usage limit for the API key was exceeded. Wait a moment, then tap Retry.'));
     }
-    throw TranslateException('فشلت الترجمة: ${lastErr ?? 'خطأ غير معروف'}');
+    throw TranslateException(tr('فشلت الترجمة: ${lastErr ?? 'خطأ غير معروف'}', 'Translation failed: ${lastErr ?? 'unknown error'}'));
   }
 
 
@@ -391,19 +392,19 @@ class Translator {
   static const _whisperModels = ['whisper-large-v3', 'whisper-large-v3-turbo'];
   static const _chatModels = ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant'];
   static const _groq = 'https://api.groq.com/openai/v1';
-  static const _noNet = 'لا يوجد اتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة.';
+  static String get _noNet => tr('لا يوجد اتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة.', 'No internet connection. Check the network and try again.');
   int _chatIdx = 0;
 
   String _utf(http.Response r) => utf8.decode(r.bodyBytes, allowMalformed: true);
 
   TranslateException _groqError(int code, String msg) {
-    if (code == 401) return TranslateException('مفتاح Groq غير صالح أو منتهي.\n($msg)');
-    if (code == 413) return TranslateException('مقطع الصوت أكبر من المسموح به لدى Groq.');
+    if (code == 401) return TranslateException(tr('مفتاح Groq غير صالح أو منتهي.\n($msg)', 'The Groq API key is invalid or expired.\n($msg)'));
+    if (code == 413) return TranslateException(tr('مقطع الصوت أكبر من المسموح به لدى Groq.', 'The audio segment is larger than Groq allows.'));
     if (code == 429) {
       return TranslateException(
-          'تم تجاوز حدّ الاستخدام المجاني لدى Groq. انتظر قليلًا (أو إلى الغد إن كان الحد اليومي) ثم اضغط إعادة المحاولة.\n($msg)');
+          tr('تم تجاوز حدّ الاستخدام المجاني لدى Groq. انتظر قليلًا (أو إلى الغد إن كان الحد اليومي) ثم اضغط إعادة المحاولة.\n($msg)', 'The Groq free usage limit was exceeded. Wait a moment (or until tomorrow if it is the daily limit), then tap Retry.\n($msg)'));
     }
-    return TranslateException('خطأ من الخدمة ($code): $msg');
+    return TranslateException(tr('خطأ من الخدمة ($code): $msg', 'Service error ($code): $msg'));
   }
 
   /// يرسل الطلب مع إعادة المحاولة عند 429 و 5xx وانقطاع المهلة.
@@ -417,7 +418,7 @@ class Translator {
       } on http.ClientException {
         throw TranslateException(_noNet);
       } on TimeoutException {
-        if (attempt >= 2) throw TranslateException('انتهت مهلة الاتصال بالخدمة.');
+        if (attempt >= 2) throw TranslateException(tr('انتهت مهلة الاتصال بالخدمة.', 'The connection to the service timed out.'));
         continue;
       }
       if ((r.statusCode == 429 || r.statusCode >= 500) && attempt < 4) {
@@ -435,9 +436,9 @@ class Translator {
     for (var i = 0; i < segs.length; i += 40) {
       final end = i + 40 < segs.length ? i + 40 : segs.length;
       final batch = segs.sublist(i, end);
-      final tr = await _translateBatch(batch.map((x) => x.t).toList(), lang);
+      final trs = await _translateBatch(batch.map((x) => x.t).toList(), lang);
       for (var j = 0; j < batch.length; j++) {
-        final t = tr[j].trim();
+        final t = trs[j].trim();
         if (t.isEmpty) continue;
         final b = batch[j];
         out.add(Cue(b.s, b.e > b.s ? b.e : b.s + 2, t));
@@ -576,10 +577,10 @@ class Translator {
       }
     }
     if (rate != null) throw _groqError(429, rate);
-    if (other != null) throw TranslateException('خطأ من خدمة الترجمة: $other');
-    if (parseFailed) throw TranslateException('وصل ردّ غير مفهوم من خدمة الترجمة، أعد المحاولة.');
+    if (other != null) throw TranslateException(tr('خطأ من خدمة الترجمة: $other', 'Translation service error: $other'));
+    if (parseFailed) throw TranslateException(tr('وصل ردّ غير مفهوم من خدمة الترجمة، أعد المحاولة.', 'An unintelligible reply came from the translation service, try again.'));
     throw TranslateException(
-        'لا يوجد نموذج ترجمة متاح لمفتاح Groq الحالي. النماذج التي جرّبتها: ${models.join(', ')}');
+        tr('لا يوجد نموذج ترجمة متاح لمفتاح Groq الحالي. النماذج التي جرّبتها: ${models.join(', ')}', 'No translation model is available for the current Groq API key. Models tried: ${models.join(', ')}'));
   }
 
   String _errMsg(String body) {
@@ -615,11 +616,11 @@ class Translator {
     } catch (_) {
       // ردّ مقطوع: نحاول إنقاذ ما اكتمل منه
       final lb = t.lastIndexOf('}');
-      if (lb <= a) throw TranslateException('وصل ردّ غير مفهوم من الخدمة، أعد المحاولة.');
+      if (lb <= a) throw TranslateException(tr('وصل ردّ غير مفهوم من الخدمة، أعد المحاولة.', 'An unintelligible reply came from the service, try again.'));
       try {
         raw = jsonDecode('${t.substring(a, lb + 1)}]') as List;
       } catch (_) {
-        throw TranslateException('وصل ردّ غير مفهوم من الخدمة، أعد المحاولة.');
+        throw TranslateException(tr('وصل ردّ غير مفهوم من الخدمة، أعد المحاولة.', 'An unintelligible reply came from the service, try again.'));
       }
     }
     final out = <Cue>[];

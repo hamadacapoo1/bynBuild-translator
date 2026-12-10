@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'player_page.dart';
 import 'queue_manager.dart';
 import 'translator.dart';
+import 'settings.dart' show tr, Sfx;
 
 /// شاشة طابور الترجمة: إضافة عدة فيديوهات، وتتبّع تقدّم كل واحد.
 class QueuePage extends StatefulWidget {
@@ -25,9 +26,9 @@ class _QueuePageState extends State<QueuePage> {
     setState(() => _picking = true);
     try {
       final n = await pickVideosToQueue(widget.lang);
-      if (n > 0) _snack('أُضيف $n فيديو للطابور وبدأت الترجمة.');
+      if (n > 0) _snack(tr('أُضيف $n فيديو للطابور وبدأت الترجمة.', '$n video(s) added to the queue and translation started.'));
     } catch (e) {
-      _snack('تعذّر إضافة الملفات: $e');
+      _snack(tr('تعذّر إضافة الملفات: $e', 'Could not add the files: $e'));
     } finally {
       if (mounted) setState(() => _picking = false);
     }
@@ -52,13 +53,13 @@ class _QueuePageState extends State<QueuePage> {
     switch (it.status) {
       case QStatus.running:
         final pct = it.progress == null ? '…' : '${(it.progress! * 100).round()}%';
-        return 'جارٍ الترجمة $pct';
+        return tr('جارٍ الترجمة $pct', 'Translating $pct');
       case QStatus.done:
-        return it.cues > 0 ? 'اكتملت • ${it.cues} سطر' : 'اكتملت';
+        return it.cues > 0 ? tr('اكتملت • ${it.cues} سطر', 'Done • ${it.cues} lines') : tr('اكتملت', 'Done');
       case QStatus.error:
-        return 'فشلت';
+        return tr('فشلت', 'Failed');
       case QStatus.waiting:
-        return it.done > 0 ? 'بالانتظار (تمّ جزء منه)' : 'بالانتظار';
+        return it.done > 0 ? tr('بالانتظار (تمّ جزء منه)', 'Waiting (partly done)') : tr('بالانتظار', 'Waiting');
     }
   }
 
@@ -101,10 +102,10 @@ class _QueuePageState extends State<QueuePage> {
               ),
             ),
             if (it.status == QStatus.error)
-              IconButton(tooltip: 'إعادة المحاولة', icon: const Icon(Icons.refresh_rounded), onPressed: () => q.retry(it)),
+              IconButton(tooltip: tr('إعادة المحاولة', 'Retry'), icon: const Icon(Icons.refresh_rounded), onPressed: () => q.retry(it)),
             if (it.status == QStatus.done)
               IconButton(
-                tooltip: 'فتح',
+                tooltip: tr('فتح', 'Open'),
                 icon: const Icon(Icons.play_circle_fill_rounded, color: Color(0xFFE53935)),
                 onPressed: () => Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => PlayerPage(
@@ -116,7 +117,7 @@ class _QueuePageState extends State<QueuePage> {
                 )),
               ),
             IconButton(
-              tooltip: 'إزالة من الطابور',
+              tooltip: tr('إزالة من الطابور', 'Remove from queue'),
               icon: const Icon(Icons.close_rounded),
               onPressed: () => q.remove(it),
             ),
@@ -146,12 +147,12 @@ class _QueuePageState extends State<QueuePage> {
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.transparent,
-        title: const Text('طابور الترجمة'),
+        title: Text(tr('طابور الترجمة', 'Translation queue')),
         actions: [
           ListenableBuilder(
             listenable: QueueManager.I,
             builder: (_, __) => IconButton(
-              tooltip: 'مسح المنتهي',
+              tooltip: tr('مسح المنتهي', 'Clear finished'),
               icon: const Icon(Icons.delete_sweep_rounded),
               onPressed: (QueueManager.I.doneCount + QueueManager.I.errorCount) == 0 ? null : QueueManager.I.clearFinished,
             ),
@@ -177,20 +178,20 @@ class _QueuePageState extends State<QueuePage> {
                   children: [
                     Text(
                       q.stopping
-                          ? 'جارٍ الإيقاف بعد المقطع الحالي…'
+                          ? tr('جارٍ الإيقاف بعد المقطع الحالي…', 'Stopping after the current segment…')
                           : running
-                              ? 'الطابور يعمل • ${q.waitingCount} بالانتظار'
+                              ? tr('الطابور يعمل • ${q.waitingCount} بالانتظار', 'Queue running • ${q.waitingCount} waiting')
                               : q.items.isEmpty
-                                  ? 'الطابور فارغ'
-                                  : 'الطابور متوقف • ${q.waitingCount} بالانتظار',
+                                  ? tr('الطابور فارغ', 'Queue is empty')
+                                  : tr('الطابور متوقف • ${q.waitingCount} بالانتظار', 'Queue stopped • ${q.waitingCount} waiting'),
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 4),
-                    Text('الترجمة إلى: ${widget.lang.native}',
+                    Text(tr('الترجمة إلى: ${widget.lang.native}', 'Translate to: ${widget.lang.native}'),
                         style: const TextStyle(fontSize: 12.5, color: Colors.white60)),
                     if (q.pauseReason != null) ...[
                       const SizedBox(height: 10),
-                      Text('توقف الطابور: ${q.pauseReason}',
+                      Text(tr('توقف الطابور: ${q.pauseReason}', 'Queue paused: ${q.pauseReason}'),
                           style: const TextStyle(fontSize: 12.5, color: Colors.amber, height: 1.5)),
                     ],
                     const SizedBox(height: 12),
@@ -201,7 +202,7 @@ class _QueuePageState extends State<QueuePage> {
                           icon: _picking
                               ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                               : const Icon(Icons.playlist_add_rounded),
-                          label: Text(_picking ? 'جارٍ تجهيز الملفات…' : 'إضافة فيديوهات'),
+                          label: Text(_picking ? tr('جارٍ تجهيز الملفات…', 'Preparing files…') : tr('إضافة فيديوهات', 'Add videos')),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -209,13 +210,13 @@ class _QueuePageState extends State<QueuePage> {
                         OutlinedButton.icon(
                           onPressed: q.stop,
                           icon: const Icon(Icons.pause_rounded),
-                          label: const Text('إيقاف'),
+                          label: Text(tr('إيقاف', 'Stop')),
                         )
                       else
                         OutlinedButton.icon(
                           onPressed: (q.waitingCount == 0 && !q.stopping) ? null : q.start,
                           icon: const Icon(Icons.play_arrow_rounded),
-                          label: const Text('تشغيل'),
+                          label: Text(tr('تشغيل', 'Start')),
                         ),
                     ]),
                   ],
@@ -225,7 +226,7 @@ class _QueuePageState extends State<QueuePage> {
               for (final it in q.items) _item(it),
               const SizedBox(height: 8),
               Text(
-                'اترك التطبيق مفتوحًا أثناء الترجمة (يُفضّل أن تبقى الشاشة شغّالة). إن انقطع الاتصال أو أُغلق التطبيق، يكمل من آخر مقطع محفوظ دون إعادة ما تُرجم.',
+                tr('اترك التطبيق مفتوحًا أثناء الترجمة (يُفضّل أن تبقى الشاشة شغّالة). إن انقطع الاتصال أو أُغلق التطبيق، يكمل من آخر مقطع محفوظ دون إعادة ما تُرجم.', 'Keep the app open while translating (ideally keep the screen on). If the connection drops or the app is closed, it resumes from the last saved segment without redoing what was translated.'),
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.4), fontSize: 12, height: 1.6),
               ),

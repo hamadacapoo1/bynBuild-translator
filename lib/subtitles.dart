@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 
 import 'translator.dart';
+import 'settings.dart' show tr, Sfx;
 
 /// جدول ترميز windows-1256 (للبايتات 0x80..0xFF) لقراءة ملفات SRT العربية القديمة.
 const List<int> _cp1256 = <int>[
@@ -142,7 +143,7 @@ Future<String?> saveSrtFile(String videoName, List<Cue> cues) async {
   if (base.isEmpty) base = 'subtitles';
   final bytes = Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode(buildSrt(cues, false))]);
   return FilePicker.platform.saveFile(
-    dialogTitle: 'حفظ ملف الترجمة',
+    dialogTitle: tr('حفظ ملف الترجمة', 'Save subtitle file'),
     fileName: '$base.srt',
     type: FileType.custom,
     allowedExtensions: ['srt'],

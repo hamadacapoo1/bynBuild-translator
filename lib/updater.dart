@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import 'settings.dart' show tr, Sfx;
 
 /// ⚠️ غيّر هذا السطر إلى مستودعك على GitHub بالشكل: اسم-الحساب/اسم-المستودع
 /// مثال: 'ahmed123/video_translator'
@@ -41,7 +42,7 @@ class UpdateChecker {
   /// يرجع null إذا كان التطبيق على آخر إصدار، ويرمي رسالة نصية عند الفشل.
   static Future<UpdateInfo?> check() async {
     if (kGithubRepo.startsWith('OWNER')) {
-      throw 'لم يتم تحديد مستودع GitHub في الكود (ملف updater.dart).';
+      throw tr('لم يتم تحديد مستودع GitHub في الكود (ملف updater.dart).', 'No GitHub repository is set in the code (updater.dart file).');
     }
     final current = await currentVersion();
     http.Response r;
@@ -51,15 +52,15 @@ class UpdateChecker {
         headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'video_translator'},
       ).timeout(const Duration(seconds: 15));
     } on SocketException {
-      throw 'لا يوجد اتصال بالإنترنت.';
+      throw tr('لا يوجد اتصال بالإنترنت.', 'No internet connection.');
     } on http.ClientException {
-      throw 'لا يوجد اتصال بالإنترنت.';
+      throw tr('لا يوجد اتصال بالإنترنت.', 'No internet connection.');
     } on TimeoutException {
-      throw 'انتهت مهلة الاتصال بـ GitHub.';
+      throw tr('انتهت مهلة الاتصال بـ GitHub.', 'The connection to GitHub timed out.');
     }
-    if (r.statusCode == 404) throw 'لا يوجد أي إصدار منشور على GitHub بعد.';
-    if (r.statusCode == 403) throw 'GitHub رفض الطلب مؤقتًا (كثرة المحاولات). جرّب بعد قليل.';
-    if (r.statusCode != 200) throw 'تعذّر التحقق (رمز ${r.statusCode}).';
+    if (r.statusCode == 404) throw tr('لا يوجد أي إصدار منشور على GitHub بعد.', 'No release has been published on GitHub yet.');
+    if (r.statusCode == 403) throw tr('GitHub رفض الطلب مؤقتًا (كثرة المحاولات). جرّب بعد قليل.', 'GitHub temporarily rejected the request (too many attempts). Try again shortly.');
+    if (r.statusCode != 200) throw tr('تعذّر التحقق (رمز ${r.statusCode}).', 'Could not check (code ${r.statusCode}).');
 
     final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
     final tag = (j['tag_name'] ?? '').toString();
@@ -77,8 +78,8 @@ class UpdateChecker {
       }
     }
     if (url == null || url.isEmpty) {
-      throw 'الإصدار ${tag.replaceFirst(RegExp(r'^[vV]'), '')} منشور، لكن ملف التطبيق ما اتجهزش لسه '
-          '(البناء شغال على GitHub). جرّب بعد دقايق.';
+      throw tr('الإصدار ${tag.replaceFirst(RegExp(r'^[vV]'), '')} منشور، لكن ملف التطبيق ما اتجهزش لسه '
+          '(البناء شغال على GitHub). جرّب بعد دقايق.', 'Version ${tag.replaceFirst(RegExp(r'^[vV]'), '')} is published, but the app file is not ready yet (the build is still running on GitHub). Try again in a few minutes.');
     }
     return UpdateInfo(
       version: tag.replaceFirst(RegExp(r'^[vV]'), ''),
@@ -117,7 +118,7 @@ class UpdateChecker {
       return;
     }
     if (info == null) {
-      messenger.showSnackBar(SnackBar(content: Text('أنت على آخر إصدار ($current) ✓')));
+      messenger.showSnackBar(SnackBar(content: Text(tr('أنت على آخر إصدار ($current) ✓', 'You are on the latest version ($current) ✓'))));
       return;
     }
     await _showUpdate(context, info, current);
@@ -144,17 +145,17 @@ class UpdateChecker {
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('يوجد تحديث جديد'),
+        title: Text(tr('يوجد تحديث جديد', 'A new update is available')),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('الإصدار الجديد: ${i.version}', style: const TextStyle(fontWeight: FontWeight.bold)),
-              Text('إصدارك الحالي: $current'),
+              Text(tr('الإصدار الجديد: ${i.version}', 'New version: ${i.version}'), style: const TextStyle(fontWeight: FontWeight.bold)),
+              Text(tr('إصدارك الحالي: $current', 'Your current version: $current')),
               if (i.notes.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                const Text('ما الجديد:', style: TextStyle(fontWeight: FontWeight.w600)),
+                Text(tr('ما الجديد:', 'What\'s new:'), style: TextStyle(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 Text(i.notes, style: const TextStyle(fontSize: 13)),
               ],
@@ -162,15 +163,15 @@ class UpdateChecker {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('لاحقًا')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('لاحقًا', 'Later'))),
           TextButton(
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: i.url));
-              messenger.showSnackBar(const SnackBar(content: Text('تم نسخ رابط التحميل المباشر')));
+              messenger.showSnackBar(SnackBar(content: Text(tr('تم نسخ رابط التحميل المباشر', 'Direct download link copied'))));
             },
-            child: const Text('نسخ الرابط'),
+            child: Text(tr('نسخ الرابط', 'Copy link')),
           ),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تحميل وتثبيت ⬇️')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('تحميل وتثبيت ⬇️', 'Download and install ⬇️'))),
         ],
       ),
     );
@@ -199,7 +200,7 @@ class UpdateChecker {
         builder: (_) => PopScope(
           canPop: false,
           child: AlertDialog(
-            title: const Text('جارٍ تحميل التحديث'),
+            title: Text(tr('جارٍ تحميل التحديث', 'Downloading the update')),
             content: ValueListenableBuilder<({double? p, String t})>(
               valueListenable: progress,
               builder: (_, v, __) => Column(
@@ -212,7 +213,7 @@ class UpdateChecker {
                 ],
               ),
             ),
-            actions: [TextButton(onPressed: () => cancelled = true, child: const Text('إيقاف'))],
+            actions: [TextButton(onPressed: () => cancelled = true, child: Text(tr('إيقاف', 'Stop')))],
           ),
         ),
       );
@@ -221,12 +222,12 @@ class UpdateChecker {
       try {
         error = await _fetch(i.url, file, progress, () => cancelled);
       } catch (e) {
-        error = 'تعذّر تحميل التحديث. اضغط تحميل مرة أخرى وسيكمل من مكانه.';
+        error = tr('تعذّر تحميل التحديث. اضغط تحميل مرة أخرى وسيكمل من مكانه.', 'Could not download the update. Tap Download again and it will resume from where it stopped.');
       }
       if (context.mounted) Navigator.of(context, rootNavigator: true).pop(); // إغلاق نافذة التقدّم
       if (error != null) {
         messenger.showSnackBar(SnackBar(
-          content: Text(error.isEmpty ? 'تم إيقاف التحميل. سيكمل من نفس المكان عند الضغط مرة أخرى.' : error),
+          content: Text(error.isEmpty ? tr('تم إيقاف التحميل. سيكمل من نفس المكان عند الضغط مرة أخرى.', 'Download stopped. It will resume from the same place when you tap again.') : error),
         ));
         return;
       }
@@ -242,44 +243,44 @@ class UpdateChecker {
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            title: const Text('التوقيع مختلف'),
-            content: const Text(
-              'ملف التحديث موقَّع بمفتاح مختلف عن النسخة المثبّتة حاليًا، ولهذا يرفض أندرويد التحديث فوقها.\n\n'
+            title: Text(tr('التوقيع مختلف', 'Different signature')),
+            content: Text(
+              tr('ملف التحديث موقَّع بمفتاح مختلف عن النسخة المثبّتة حاليًا، ولهذا يرفض أندرويد التحديث فوقها.\n\n'
               'الحل (مرة واحدة فقط):\n'
               '1) احفظ ما تحتاجه من الترجمات كملفات SRT، فمسح التطبيق يمسح سجله.\n'
               '2) امسح النسخة القديمة ثم ثبّت التحديث.\n'
               '3) بعدها تتحدث التحديثات القادمة فوق بعضها بشرط أن يكون مفتاح التوقيع في GitHub ثابتًا '
-              '(Secret باسم ANDROID_KEYSTORE_BASE64).',
+              '(Secret باسم ANDROID_KEYSTORE_BASE64).', 'The update file is signed with a different key than the installed version, so Android refuses to update over it.\n\nThe fix (one time only):\n1) Save the translations you need as SRT files, because uninstalling the app erases its history.\n2) Uninstall the old version, then install the update.\n3) After that, future updates install over each other as long as the signing key on GitHub stays the same (Secret named ANDROID_KEYSTORE_BASE64).'),
               style: TextStyle(height: 1.6),
             ),
-            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('حسنًا'))],
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('حسنًا', 'OK')))],
           ),
         );
       } else if (r == 'downgrade') {
         try {
           if (await file.exists()) await file.delete();
         } catch (_) {}
-        messenger.showSnackBar(const SnackBar(
+        messenger.showSnackBar(SnackBar(
           duration: Duration(seconds: 8),
-          content: Text('رقم البناء في ملف التحديث أقدم من المثبّت حاليًا، فيرفضه أندرويد. '
-              'ابنِ إصدارًا جديدًا من GitHub (Tag جديد) ثم حدّث.'),
+          content: Text(tr('رقم البناء في ملف التحديث أقدم من المثبّت حاليًا، فيرفضه أندرويد. '
+              'ابنِ إصدارًا جديدًا من GitHub (Tag جديد) ثم حدّث.', 'The build number in the update file is older than the installed one, so Android rejects it. Build a new release from GitHub (new Tag) and then update.')),
         ));
       } else if (r == 'need_permission') {
-        messenger.showSnackBar(const SnackBar(
+        messenger.showSnackBar(SnackBar(
           duration: Duration(seconds: 8),
-          content: Text('فعّل \"السماح من هذا المصدر\" لهذا التطبيق، ثم ارجع واضغط زرار التحديث تاني '
-              '(التحميل محفوظ ومش هيتعاد).'),
+          content: Text(tr('فعّل \"السماح من هذا المصدر\" لهذا التطبيق، ثم ارجع واضغط زرار التحديث تاني '
+              '(التحميل محفوظ ومش هيتعاد).', 'Enable "Allow from this source" for this app, then come back and tap the update button again (the download is saved and will not repeat).')),
         ));
       }
     } on PlatformException catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('تعذّر فتح شاشة التثبيت: ${e.message ?? e.code}')));
+      messenger.showSnackBar(SnackBar(content: Text(tr('تعذّر فتح شاشة التثبيت: ${e.message ?? e.code}', 'Could not open the install screen: ${e.message ?? e.code}'))));
     }
   }
 
   static const _segCount = 6; // عدد الاتصالات المتوازية
   static const _ua = 'video_translator';
-  static const _noNet = 'لا يوجد اتصال بالإنترنت. اضغط تحميل مرة أخرى وسيكمل من مكانه.';
-  static const _stalled = 'توقّف التحميل. تأكد من الاتصال، وسيكمل من نفس المكان عند المحاولة التالية.';
+  static String get _noNet => tr('لا يوجد اتصال بالإنترنت. اضغط تحميل مرة أخرى وسيكمل من مكانه.', 'No internet connection. Tap Download again and it will resume from where it stopped.');
+  static String get _stalled => tr('توقّف التحميل. تأكد من الاتصال، وسيكمل من نفس المكان عند المحاولة التالية.', 'Download stopped. Check the connection, and it will resume from the same place on the next try.');
 
   static String _mb(int b) => (b / (1024 * 1024)).toStringAsFixed(1);
 
@@ -310,7 +311,7 @@ class UpdateChecker {
       } else if (resp.statusCode == 200) {
         total = resp.contentLength;
       } else {
-        return 'تعذّر تحميل التحديث (رمز ${resp.statusCode}).';
+        return tr('تعذّر تحميل التحديث (رمز ${resp.statusCode}).', 'Could not download the update (code ${resp.statusCode}).');
       }
     } on SocketException {
       return _noNet;
@@ -319,7 +320,7 @@ class UpdateChecker {
     } on TimeoutException {
       return _stalled;
     } catch (_) {
-      return 'تعذّر تحميل التحديث.';
+      return tr('تعذّر تحميل التحديث.', 'Could not download the update.');
     } finally {
       probe.close();
     }
@@ -344,7 +345,7 @@ class UpdateChecker {
       try {
         final req = http.Request('GET', uri)..headers['User-Agent'] = _ua;
         final resp = await client.send(req).timeout(const Duration(seconds: 30));
-        if (resp.statusCode != 200) return 'تعذّر تحميل التحديث (رمز ${resp.statusCode}).';
+        if (resp.statusCode != 200) return tr('تعذّر تحميل التحديث (رمز ${resp.statusCode}).', 'Could not download the update (code ${resp.statusCode}).');
         final sink = seg(0).openWrite();
         var got = 0;
         try {
@@ -366,7 +367,7 @@ class UpdateChecker {
         }
         if (total != null && total > 0 && got != total) {
           await dropParts();
-          return 'التحميل ما اكتملش. جرّب تاني.';
+          return tr('التحميل ما اكتملش. جرّب تاني.', 'The download did not complete. Try again.');
         }
         await seg(0).rename(file.path);
         return null;
@@ -381,7 +382,7 @@ class UpdateChecker {
         return _stalled;
       } catch (_) {
         await dropParts();
-        return 'تعذّر تحميل التحديث.';
+        return tr('تعذّر تحميل التحديث.', 'Could not download the update.');
       } finally {
         client.close();
       }
@@ -496,10 +497,10 @@ class UpdateChecker {
         try {
           if (await seg(k).exists()) await seg(k).delete();
         } catch (_) {}
-        return 'جزء من التحميل ناقص. اضغط تحميل مرة أخرى وسيكمل.';
+        return tr('جزء من التحميل ناقص. اضغط تحميل مرة أخرى وسيكمل.', 'Part of the download is missing. Tap Download again and it will continue.');
       }
     }
-    progress.value = (p: null, t: 'جارٍ تجهيز الملف…');
+    progress.value = (p: null, t: tr('جارٍ تجهيز الملف…', 'Preparing the file…'));
     final merged = File('${file.path}.merge');
     final out = merged.openWrite();
     try {
@@ -514,7 +515,7 @@ class UpdateChecker {
         await merged.delete();
       } catch (_) {}
       await dropParts();
-      return 'تعذّر تجميع الملف. اضغط تحميل مرة أخرى.';
+      return tr('تعذّر تجميع الملف. اضغط تحميل مرة أخرى.', 'Could not assemble the file. Tap Download again.');
     }
     await merged.rename(file.path);
     await dropParts();

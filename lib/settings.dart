@@ -37,7 +37,7 @@ class AppSettings extends ChangeNotifier {
   SharedPreferences? _p;
   String langMode = 'system'; // system | ar | en
   String paletteId = 'red';
-  bool sounds = true;
+  final Map<String, bool> soundOn = {'dl_start': true, 'dl_end': true, 'tr_start': true, 'tr_end': true};
   String? _pwHash, _pwSalt;
 
   Future<void> load() async {
@@ -45,7 +45,9 @@ class AppSettings extends ChangeNotifier {
     _p = p;
     langMode = p.getString('ui_lang') ?? 'system';
     paletteId = p.getString('ui_palette') ?? 'red';
-    sounds = p.getBool('ui_sounds') ?? true;
+    for (final k in soundOn.keys.toList()) {
+      soundOn[k] = p.getBool('snd_$k') ?? true;
+    }
     _pwHash = p.getString('pw_hash');
     _pwSalt = p.getString('pw_salt');
   }
@@ -72,9 +74,9 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setSounds(bool v) {
-    sounds = v;
-    _p?.setBool('ui_sounds', v);
+  void setSound(String key, bool v) {
+    soundOn[key] = v;
+    _p?.setBool('snd_$key', v);
     notifyListeners();
   }
 
@@ -107,8 +109,8 @@ class AppSettings extends ChangeNotifier {
 class Sfx {
   static Player? _player;
 
-  static Future<void> play(String name) async {
-    if (!AppSettings.I.sounds) return;
+  static Future<void> play(String name, {bool force = false}) async {
+    if (!force && AppSettings.I.soundOn[name] != true) return;
     try {
       _player ??= Player();
       await _player!.open(Media('asset:///assets/sounds/$name.wav'), play: true);

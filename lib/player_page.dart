@@ -10,7 +10,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import 'background.dart';
 import 'queue_manager.dart';
-import 'settings.dart' show Sfx;
+import 'settings.dart' show Sfx, tr;
 import 'subtitles.dart';
 import 'translator.dart';
 
@@ -72,7 +72,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _bc.setMethodCallHandler((call) async {
       if (call.method == 'progress' && mounted) {
         setState(() => _exportPct = (call.arguments as num).toInt());
-        Bg.update('burn', 'جارٍ حفظ الفيديو بالترجمة', widget.name, pct: _exportPct, cancelable: true);
+        Bg.update('burn', tr('جارٍ حفظ الفيديو بالترجمة', 'Saving the video with subtitles'), widget.name, pct: _exportPct, cancelable: true);
       }
     });
   }
@@ -87,7 +87,7 @@ class _PlayerPageState extends State<PlayerPage> {
       final n = widget.name;
       _bc.setMethodCallHandler((call) async {
         if (call.method == 'progress') {
-          Bg.update('burn', 'جارٍ حفظ الفيديو بالترجمة', n, pct: (call.arguments as num).toInt(), cancelable: true);
+          Bg.update('burn', tr('جارٍ حفظ الفيديو بالترجمة', 'Saving the video with subtitles'), n, pct: (call.arguments as num).toInt(), cancelable: true);
         }
       });
     } else {
@@ -101,8 +101,8 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _start() async {
     if (QueueManager.I.isActivePath(widget.path)) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('هذا الفيديو في طابور الترجمة؛ ستظهر ترجمته هنا تباعًا أثناء عمل الطابور.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(tr('هذا الفيديو في طابور الترجمة؛ ستظهر ترجمته هنا تباعًا أثناء عمل الطابور.', 'This video is in the translation queue; its translation will appear here as the queue works.'))));
       return;
     }
     setState(() {
@@ -110,7 +110,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _started = true;
       _error = null;
     });
-    Bg.update('player', 'جارٍ ترجمة الفيديو', widget.name);
+    Bg.update('player', tr('جارٍ ترجمة الفيديو', 'Translating the video'), widget.name);
     Sfx.play('tr_start');
     try {
       await _tr.run(
@@ -119,7 +119,7 @@ class _PlayerPageState extends State<PlayerPage> {
         name: widget.name,
         cancelled: () => _disposed,
         onProgress: (cues, done, total) {
-          Bg.update('player', 'جارٍ ترجمة الفيديو', '${widget.name} • $done/$total',
+          Bg.update('player', tr('جارٍ ترجمة الفيديو', 'Translating the video'), '${widget.name} • $done/$total',
               pct: total > 0 ? (done * 100 / total).round() : null);
           if (_disposed) return;
           setState(() {
@@ -134,7 +134,7 @@ class _PlayerPageState extends State<PlayerPage> {
         // خرج المستخدم من الشاشة أثناء الترجمة: نكمل في الخلفية عبر الطابور (يستأنف من آخر مقطع محفوظ)
         await QueueManager.I.add([(path: widget.path, name: widget.name)], widget.lang);
       } else {
-        Bg.done('اكتملت الترجمة', widget.name);
+        Bg.done(tr('اكتملت الترجمة', 'Translation complete'), widget.name);
         Sfx.play('tr_end');
         setState(() {
           _busy = false;
@@ -152,7 +152,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (!_disposed) {
         setState(() {
           _busy = false;
-          _error = 'حدث خطأ غير متوقع: $e';
+          _error = tr('حدث خطأ غير متوقع: $e', 'An unexpected error occurred: $e');
         });
       }
     } finally {
@@ -264,12 +264,12 @@ class _PlayerPageState extends State<PlayerPage> {
       if (f == null) return;
       final bytes = f.bytes ?? (f.path != null ? await File(f.path!).readAsBytes() : null);
       if (bytes == null) {
-        _snack('تعذّر قراءة الملف.');
+        _snack(tr('تعذّر قراءة الملف.', 'Could not read the file.'));
         return;
       }
       final cues = parseSubtitles(decodeSubtitleBytes(bytes));
       if (cues.isEmpty) {
-        _snack('لم أجد ترجمة صالحة في هذا الملف. اختر ملف SRT أو VTT.');
+        _snack(tr('لم أجد ترجمة صالحة في هذا الملف. اختر ملف SRT أو VTT.', 'No valid subtitles found in this file. Pick an SRT or VTT file.'));
         return;
       }
       await TrCache.write(
@@ -297,9 +297,9 @@ class _PlayerPageState extends State<PlayerPage> {
       });
       _saveOffset();
       _applySubs();
-      _snack('تم استيراد ${cues.length} سطر ✓ — اضبط التوقيت من بطاقة "مزامنة الترجمة" إن لزم.');
+      _snack(tr('تم استيراد ${cues.length} سطر ✓ — اضبط التوقيت من بطاقة "مزامنة الترجمة" إن لزم.', 'Imported ${cues.length} lines ✓ — adjust the timing from the "Subtitle sync" card if needed.'));
     } catch (e) {
-      _snack('تعذّر استيراد الملف: $e');
+      _snack(tr('تعذّر استيراد الملف: $e', 'Could not import the file: $e'));
     } finally {
       if (mounted) setState(() => _importing = false);
     }
@@ -332,9 +332,9 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<void> _saveSrt() async {
     try {
       final path = await saveSrtFile(widget.name, shiftCues(_cues, _offset));
-      if (path != null) _snack('تم حفظ ملف الترجمة ✓');
+      if (path != null) _snack(tr('تم حفظ ملف الترجمة ✓', 'Translation file saved ✓'));
     } catch (e) {
-      _snack('تعذّر حفظ الملف: $e');
+      _snack(tr('تعذّر حفظ الملف: $e', 'Could not save the file: $e'));
     }
   }
 
@@ -388,17 +388,17 @@ class _PlayerPageState extends State<PlayerPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('مظهر الترجمة', style: TextStyle(fontWeight: FontWeight.w600)),
+          Text(tr('مظهر الترجمة', 'Subtitle appearance'), style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 14),
-          const Text('لون الترجمة', style: TextStyle(fontSize: 13)),
+          Text(tr('لون الترجمة', 'Subtitle color'), style: TextStyle(fontSize: 13)),
           const SizedBox(height: 8),
           _dots(_textColors, _textColor, (c) => setState(() => _textColor = c)),
           const SizedBox(height: 16),
-          const Text('لون الخلفية', style: TextStyle(fontSize: 13)),
+          Text(tr('لون الخلفية', 'Background color'), style: TextStyle(fontSize: 13)),
           const SizedBox(height: 8),
           _dots(_bgColors, _bgColor, (c) => setState(() => _bgColor = c)),
           const SizedBox(height: 12),
-          Text('كثافة الخلفية: ${(_bgOpacity * 100).round()}%  (0% = شفافة تمامًا)',
+          Text(tr('كثافة الخلفية: ${(_bgOpacity * 100).round()}%  (0% = شفافة تمامًا)', 'Background opacity: ${(_bgOpacity * 100).round()}%  (0% = fully transparent)'),
               style: const TextStyle(fontSize: 13)),
           Slider(
             value: _bgOpacity,
@@ -422,23 +422,23 @@ class _PlayerPageState extends State<PlayerPage> {
       _exportPct = 0;
     });
     String? msg;
-    Bg.update('burn', 'جارٍ حفظ الفيديو بالترجمة', widget.name, cancelable: true);
+    Bg.update('burn', tr('جارٍ حفظ الفيديو بالترجمة', 'Saving the video with subtitles'), widget.name, cancelable: true);
     try {
       final where = await _bc.invokeMethod<String>('burn', {
         'path': widget.path,
-        'name': '${base}_مترجم',
+        'name': tr('${base}_مترجم', '${base}_translated'),
         'textColor': _textColor.toARGB32(),
         'bgColor': _bgColor.toARGB32(),
         'bgOpacity': _bgOpacity,
         'cues': shiftCues(_cues, _offset).map((c) => {'s': c.s, 'e': c.e, 't': c.t}).toList(),
       });
-      msg = 'تم حفظ الفيديو في: $where';
+      msg = tr('تم حفظ الفيديو في: $where', 'Video saved to: $where');
     } on PlatformException catch (e) {
-      if (e.code != 'CANCELLED') msg = 'تعذّر حفظ الفيديو: ${e.message}';
+      if (e.code != 'CANCELLED') msg = tr('تعذّر حفظ الفيديو: ${e.message}', 'Could not save the video: ${e.message}');
     }
     Bg.end('burn');
     if (msg != null) {
-      Bg.done(msg.startsWith('تعذّر') ? 'تعذّر حفظ الفيديو' : 'تم حفظ الفيديو', msg, force: !mounted);
+      Bg.done(msg.startsWith(tr('تعذّر', 'Could not')) ? tr('تعذّر حفظ الفيديو', 'Could not save the video') : tr('تم حفظ الفيديو', 'Video saved'), msg, force: !mounted);
     }
     if (!mounted) return;
     setState(() => _exporting = false);
@@ -452,20 +452,20 @@ class _PlayerPageState extends State<PlayerPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('مزامنة الترجمة', style: TextStyle(fontWeight: FontWeight.w600)),
+          Text(tr('مزامنة الترجمة', 'Subtitle sync'), style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 12),
           Row(children: [
             Expanded(
               child: FilledButton.tonalIcon(
                 onPressed: _cues.isEmpty ? null : () => _bump(-0.5),
                 icon: const Icon(Icons.fast_rewind_rounded, size: 20),
-                label: const Text('تقديم 0.5ث'),
+                label: Text(tr('تقديم 0.5ث', 'Earlier 0.5s')),
               ),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Text(
-                '${fmtOffset(_offset)} ث',
+                tr('${fmtOffset(_offset)} ث', '${fmtOffset(_offset)} s'),
                 textDirection: TextDirection.ltr,
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
@@ -478,7 +478,7 @@ class _PlayerPageState extends State<PlayerPage> {
               child: FilledButton.tonalIcon(
                 onPressed: _cues.isEmpty ? null : () => _bump(0.5),
                 icon: const Icon(Icons.fast_forward_rounded, size: 20),
-                label: const Text('تأخير 0.5ث'),
+                label: Text(tr('تأخير 0.5ث', 'Later 0.5s')),
               ),
             ),
           ]),
@@ -486,11 +486,11 @@ class _PlayerPageState extends State<PlayerPage> {
           Row(children: [
             Expanded(
               child: Text(
-                'لو الترجمة تظهر قبل الكلام اضغط «تأخير»، ولو تظهر بعده اضغط «تقديم». يُحفظ الضبط لهذا الفيديو.',
+                tr('لو الترجمة تظهر قبل الكلام اضغط «تأخير»، ولو تظهر بعده اضغط «تقديم». يُحفظ الضبط لهذا الفيديو.', 'If subtitles appear before the speech tap "Later", and if they appear after it tap "Earlier". The setting is saved for this video.'),
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.55), fontSize: 12, height: 1.5),
               ),
             ),
-            TextButton(onPressed: _offset == 0 ? null : _resetOffset, child: const Text('إعادة ضبط')),
+            TextButton(onPressed: _offset == 0 ? null : _resetOffset, child: Text(tr('إعادة ضبط', 'Reset'))),
           ]),
         ],
       ),
@@ -502,20 +502,20 @@ class _PlayerPageState extends State<PlayerPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('جارٍ تجهيز الفيديو مع الترجمة… $_exportPct%', style: const TextStyle(fontWeight: FontWeight.w600)),
+          Text(tr('جارٍ تجهيز الفيديو مع الترجمة… $_exportPct%', 'Preparing the video with subtitles… $_exportPct%'), style: const TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 12),
           ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: LinearProgressIndicator(minHeight: 6, value: _exportPct / 100),
           ),
           const SizedBox(height: 8),
-          Text('أبقِ التطبيق مفتوحًا حتى ينتهي الحفظ.',
+          Text(tr('أبقِ التطبيق مفتوحًا حتى ينتهي الحفظ.', 'Keep the app open until saving finishes.'),
               style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12.5)),
           const SizedBox(height: 8),
           TextButton.icon(
             onPressed: () => _bc.invokeMethod('cancel'),
             icon: const Icon(Icons.close_rounded),
-            label: const Text('إلغاء'),
+            label: Text(tr('إلغاء', 'Cancel')),
           ),
         ],
       ),
@@ -544,8 +544,8 @@ class _PlayerPageState extends State<PlayerPage> {
             Expanded(
               child: Text(
                 qi.status == QStatus.running
-                    ? 'يُترجم الآن ضمن طابور الترجمة${pct == null ? '…' : ' ($pct%)'}'
-                    : 'هذا الفيديو بانتظار دوره في طابور الترجمة',
+                    ? tr('يُترجم الآن ضمن طابور الترجمة${pct == null ? '…' : ' ($pct%)'}', 'Being translated now in the translation queue${pct == null ? '…' : ' ($pct%)'}')
+                    : tr('هذا الفيديو بانتظار دوره في طابور الترجمة', 'This video is waiting for its turn in the translation queue'),
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             ),
@@ -558,7 +558,7 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           ],
           const SizedBox(height: 8),
-          Text('يمكنك المشاهدة الآن، وتظهر الترجمة هنا تباعًا كلما اكتمل جزء.',
+          Text(tr('يمكنك المشاهدة الآن، وتظهر الترجمة هنا تباعًا كلما اكتمل جزء.', 'You can watch now; subtitles appear here as each part completes.'),
               style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12.5)),
         ],
       ),
@@ -579,11 +579,11 @@ class _PlayerPageState extends State<PlayerPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('ترجمة هذا الفيديو إلى ${widget.lang.native}',
+            Text(tr('ترجمة هذا الفيديو إلى ${widget.lang.native}', 'Translate this video to ${widget.lang.native}'),
                 style: const TextStyle(fontWeight: FontWeight.w600)),
             if (_cues.isNotEmpty) ...[
               const SizedBox(height: 6),
-              Text('تمّت ترجمة جزء منه سابقًا (${_cues.length} سطر) — يمكنك الاستكمال دون إعادة ما تُرجم.',
+              Text(tr('تمّت ترجمة جزء منه سابقًا (${_cues.length} سطر) — يمكنك الاستكمال دون إعادة ما تُرجم.', 'Part of it was translated before (${_cues.length} lines) — you can continue without redoing what was translated.'),
                   style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12.5, height: 1.5)),
             ],
             const SizedBox(height: 12),
@@ -592,7 +592,7 @@ class _PlayerPageState extends State<PlayerPage> {
               child: FilledButton.icon(
                 onPressed: _start,
                 icon: const Icon(Icons.translate_rounded),
-                label: Text(_cues.isNotEmpty ? 'استكمال الترجمة' : 'ترجم الفيديو'),
+                label: Text(_cues.isNotEmpty ? tr('استكمال الترجمة', 'Continue translation') : tr('ترجم الفيديو', 'Translate video')),
               ),
             ),
             const SizedBox(height: 8),
@@ -601,7 +601,7 @@ class _PlayerPageState extends State<PlayerPage> {
               child: OutlinedButton.icon(
                 onPressed: _importing ? null : _importSrt,
                 icon: const Icon(Icons.subtitles_rounded),
-                label: const Text('أو استورد ملف ترجمة جاهز (SRT)'),
+                label: Text(tr('أو استورد ملف ترجمة جاهز (SRT)', 'Or import a ready subtitle file (SRT)')),
               ),
             ),
           ],
@@ -623,7 +623,7 @@ class _PlayerPageState extends State<PlayerPage> {
             FilledButton.icon(
               onPressed: _busy ? null : _start,
               icon: const Icon(Icons.refresh_rounded),
-              label: const Text('إعادة المحاولة'),
+              label: Text(tr('إعادة المحاولة', 'Retry')),
             ),
           ],
         ),
@@ -642,7 +642,7 @@ class _PlayerPageState extends State<PlayerPage> {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  _done == 0 ? 'جارٍ تجهيز الصوت وترجمته…' : 'جارٍ الترجمة… (تمت ترجمة أول $mins دقيقة)',
+                  _done == 0 ? tr('جارٍ تجهيز الصوت وترجمته…', 'Preparing and translating the audio…') : tr('جارٍ الترجمة… (تمت ترجمة أول $mins دقيقة)', 'Translating… (first $mins minutes translated)'),
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
@@ -661,7 +661,7 @@ class _PlayerPageState extends State<PlayerPage> {
               child: Text('$pct%', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
             ),
             const SizedBox(height: 4),
-            Text('يمكنك المشاهدة الآن، وتظهر الترجمة تباعًا كلما اكتمل جزء.',
+            Text(tr('يمكنك المشاهدة الآن، وتظهر الترجمة تباعًا كلما اكتمل جزء.', 'You can watch now; subtitles appear as each part completes.'),
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12.5)),
           ],
         ),
@@ -676,14 +676,14 @@ class _PlayerPageState extends State<PlayerPage> {
         Expanded(
           child: Text(
             empty
-                ? 'لم أجد كلامًا مسموعًا في هذا الفيديو.'
+                ? tr('لم أجد كلامًا مسموعًا في هذا الفيديو.', 'No audible speech found in this video.')
                 : _imported
-                    ? 'ترجمة مستوردة من ملف (${_cues.length} سطر).'
-                    : 'اكتملت الترجمة (100%) إلى ${widget.lang.native}.',
+                    ? tr('ترجمة مستوردة من ملف (${_cues.length} سطر).', 'Subtitles imported from a file (${_cues.length} lines).')
+                    : tr('اكتملت الترجمة (100%) إلى ${widget.lang.native}.', 'Translation complete (100%) to ${widget.lang.native}.'),
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
         ),
-        if (_imported) TextButton(onPressed: _removeImported, child: const Text('إزالة')),
+        if (_imported) TextButton(onPressed: _removeImported, child: Text(tr('إزالة', 'Remove'))),
       ]),
     );
   }
@@ -748,7 +748,7 @@ class _PlayerPageState extends State<PlayerPage> {
                     children: [
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text('إظهار الترجمة (${widget.lang.native})'),
+                        title: Text(tr('إظهار الترجمة (${widget.lang.native})', 'Show subtitles (${widget.lang.native})')),
                         value: _showSubs,
                         onChanged: (v) {
                           setState(() => _showSubs = v);
@@ -773,7 +773,7 @@ class _PlayerPageState extends State<PlayerPage> {
                         child: OutlinedButton.icon(
                           onPressed: (_busy || _importing) ? null : _importSrt,
                           icon: const Icon(Icons.upload_file_rounded),
-                          label: const Text('استيراد ملف ترجمة (SRT / VTT)'),
+                          label: Text(tr('استيراد ملف ترجمة (SRT / VTT)', 'Import subtitle file (SRT / VTT)')),
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -782,7 +782,7 @@ class _PlayerPageState extends State<PlayerPage> {
                         child: OutlinedButton.icon(
                           onPressed: _cues.isEmpty ? null : _saveSrt,
                           icon: const Icon(Icons.save_alt_rounded),
-                          label: Text(_busy ? 'حفظ ما تُرجم حتى الآن (SRT)' : 'حفظ ملف الترجمة (SRT)'),
+                          label: Text(_busy ? tr('حفظ ما تُرجم حتى الآن (SRT)', 'Save what is translated so far (SRT)') : tr('حفظ ملف الترجمة (SRT)', 'Save subtitle file (SRT)')),
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -791,14 +791,14 @@ class _PlayerPageState extends State<PlayerPage> {
                         child: FilledButton.tonalIcon(
                           onPressed: (_busy || _cues.isEmpty || _exporting) ? null : _exportVideo,
                           icon: const Icon(Icons.movie_creation_rounded),
-                          label: const Text('حفظ الفيديو مع الترجمة (MP4)'),
+                          label: Text(tr('حفظ الفيديو مع الترجمة (MP4)', 'Save video with subtitles (MP4)')),
                         ),
                       ),
                       const SizedBox(height: 6),
                       Text(
                         _busy
-                            ? 'يُفعَّل حفظ الفيديو بعد اكتمال الترجمة. يُحفظ في مجلد Movies/VideoTranslator.'
-                            : 'تُحرق الترجمة على الصورة، ويستغرق ذلك وقتًا قريبًا من مدة الفيديو.',
+                            ? tr('يُفعَّل حفظ الفيديو بعد اكتمال الترجمة. يُحفظ في مجلد Movies/VideoTranslator.', 'Saving the video is enabled after the translation completes. It is saved in the Movies/VideoTranslator folder.')
+                            : tr('تُحرق الترجمة على الصورة، ويستغرق ذلك وقتًا قريبًا من مدة الفيديو.', 'Subtitles are burned into the picture, which takes about as long as the video itself.'),
                         style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 12),
                       ),
                     ],
