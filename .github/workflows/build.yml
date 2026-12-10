@@ -20,7 +20,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             RELEASE=true
             TAG="$GITHUB_REF_NAME"
-          elif [[ "$GITHUB_REF_NAME" == "${{ github.event.repository.default_branch }}" ]]; then
+          elif [[ "$GITHUB_REF_NAME" == "${{ github.event.repository.default_branch }}" || "$GITHUB_REF_NAME" == "main" || "$GITHUB_REF_NAME" == "master" ]]; then
             if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
               echo "Tag $TAG already exists - skipping release (bump version in pubspec.yaml to publish a new one)"
             else

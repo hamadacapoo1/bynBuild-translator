@@ -37,6 +37,18 @@ class UpdateChecker {
     return false;
   }
 
+  /// أحدث إصدار وجده آخر فحص على GitHub (للعرض فقط).
+  static String? lastSeenTag;
+
+  /// رقم الإصدار من الـ Release: من اسم الـ tag، وإن لم يكن رقمًا نبحث في اسم الـ Release.
+  static String _verOf(Map item) {
+    final tag = (item['tag_name'] ?? '').toString();
+    if (_parts(tag).any((e) => e > 0)) return tag;
+    final name = (item['name'] ?? '').toString();
+    final m = RegExp(r'\d+\.\d+(\.\d+)?').firstMatch(name);
+    return m?.group(0) ?? tag;
+  }
+
   static Future<String> currentVersion() async => (await PackageInfo.fromPlatform()).version;
 
   /// يرجع null إذا كان التطبيق على آخر إصدار، ويرمي رسالة نصية عند الفشل.
@@ -48,8 +60,13 @@ class UpdateChecker {
     http.Response r;
     try {
       r = await http.get(
-        Uri.parse('https://api.github.com/repos/$kGithubRepo/releases?per_page=10'),
-        headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'video_translator'},
+        Uri.parse('https://api.github.com/repos/$kGithubRepo/releases?per_page=50&_=${DateTime.now().millisecondsSinceEpoch}'),
+        headers: {
+          'Accept': 'application/vnd.github+json',
+          'User-Agent': 'video_translator',
+          'Cache-Control': 'no-cache',
+          'Pragma': 'no-cache',
+        },
       ).timeout(const Duration(seconds: 15));
     } on SocketException {
       throw tr('لا يوجد اتصال بالإنترنت.', 'No internet connection.');
@@ -66,14 +83,18 @@ class UpdateChecker {
     if (list is! List || list.isEmpty) {
       throw tr('لا يوجد أي إصدار منشور على GitHub بعد.', 'No release has been published on GitHub yet.');
     }
-    // الأحدث أولًا: نأخذ أحدث إصدار أحدث من إصدار الجهاز وفيه ملف APK مرفوع في الـ Release.
-    String? pendingTag;
+    // لا نعتمد على ترتيب GitHub (يرتّب بتاريخ الـ commit): نقارن كل الإصدارات
+    // ونختار الأعلى رقمًا الأحدث من إصدار الجهاز وفيه ملف APK.
+    String? seen, bestVer, bestUrl, pendingVer;
+    Map? best;
     var pendingFiles = <String>[];
     for (final item in list) {
       if (item is! Map) continue;
       if (item['draft'] == true) continue;
-      final tag = (item['tag_name'] ?? '').toString();
-      if (tag.isEmpty || !_isNewer(tag, current)) continue;
+      final ver = _verOf(item);
+      if (ver.isEmpty) continue;
+      if (seen == null || _isNewer(ver, seen)) seen = ver;
+      if (!_isNewer(ver, current)) continue;
       String? url;
       final names = <String>[];
       final assets = item['assets'];
@@ -88,24 +109,31 @@ class UpdateChecker {
         }
       }
       if (url != null) {
-        return UpdateInfo(
-          version: tag.replaceFirst(RegExp(r'^[vV]'), ''),
-          notes: (item['body'] ?? '')
-              .toString()
-              .split(RegExp(r'\r?\n'))
-              .where((l) => !l.toLowerCase().contains('full changelog'))
-              .join('\n')
-              .trim(),
-          url: url,
-        );
-      }
-      if (pendingTag == null) {
-        pendingTag = tag;
+        if (bestVer == null || _isNewer(ver, bestVer)) {
+          best = item;
+          bestVer = ver;
+          bestUrl = url;
+        }
+      } else if (pendingVer == null || _isNewer(ver, pendingVer)) {
+        pendingVer = ver;
         pendingFiles = names;
       }
     }
-    if (pendingTag != null) {
-      final v = pendingTag.replaceFirst(RegExp(r'^[vV]'), '');
+    lastSeenTag = seen;
+    if (best != null && bestVer != null && bestUrl != null) {
+      return UpdateInfo(
+        version: bestVer.replaceFirst(RegExp(r'^[vV]'), ''),
+        notes: (best['body'] ?? '')
+            .toString()
+            .split(RegExp(r'\r?\n'))
+            .where((l) => !l.toLowerCase().contains('full changelog'))
+            .join('\n')
+            .trim(),
+        url: bestUrl,
+      );
+    }
+    if (pendingVer != null) {
+      final v = pendingVer.replaceFirst(RegExp(r'^[vV]'), '');
       final files = pendingFiles.isEmpty ? tr('بدون ملفات', 'no files') : pendingFiles.join(', ');
       throw tr(
           'الإصدار $v منشور، لكن مفيش ملف APK مرفوع فيه (الملفات: $files). لو البناء لسه شغال جرّب بعد دقايق، ولو خلص ارفع ملف app-release.apk داخل الـ Release.',
@@ -139,7 +167,10 @@ class UpdateChecker {
       return;
     }
     if (info == null) {
-      messenger.showSnackBar(SnackBar(content: Text(tr('أنت على آخر إصدار ($current) ✓', 'You are on the latest version ($current) ✓'))));
+      final seen = (lastSeenTag ?? '').replaceFirst(RegExp(r'^[vV]'), '');
+      messenger.showSnackBar(SnackBar(
+          content: Text(tr('أنت على آخر إصدار ($current) ✓' + (seen.isEmpty ? '' : '\nآخر إصدار على GitHub: $seen'),
+              'You are on the latest version ($current) ✓' + (seen.isEmpty ? '' : '\nLatest on GitHub: $seen')))));
       return;
     }
     await _showUpdate(context, info, current);
