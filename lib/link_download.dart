@@ -17,6 +17,17 @@ String get _noNet => tr('لا يوجد اتصال بالإنترنت. تحقق �
 const _ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
 
+/// يجلب قائمة جودات يوتيوب. العميل androidVr يعطي روابط مباشرة لا تحتاج حل تحدّي
+/// جافاسكربت (غير متاح على أندرويد)، وبعض العملاء الأخرى تعطي روابط تُفتح لكن
+/// لا ترسل أي بيانات (يظل التحميل 0%). لذلك نجرّبه أولًا ثم نرجع للافتراضي.
+Future<StreamManifest> _ytManifest(YoutubeExplode yt, VideoId id) async {
+  try {
+    final m = await yt.videos.streamsClient.getManifest(id, ytClients: [YoutubeApiClient.androidVr]);
+    if (m.videoOnly.isNotEmpty && m.audioOnly.isNotEmpty) return m;
+  } catch (_) {}
+  return yt.videos.streamsClient.getManifest(id);
+}
+
 bool _isYoutube(Uri u) {
   final h = u.host.toLowerCase();
   return h == 'youtu.be' || h.endsWith('youtube.com') || h.endsWith('youtube-nocookie.com');
@@ -296,6 +307,31 @@ class LinkDownloader {
       final name = '${video.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim()}.mp4';
       if (await file.exists() && await file.length() > 0) return (path: file.path, name: name);
 
+      // أولًا: عميل androidVr (روابطه تُحمَّل فعلًا): فيديو mp4 صغير + صوت m4a ثم دمجهما.
+      // الترجمة لا تحتاج جودة عالية، فنختار أقل جودة لا تقل عن 360p.
+      try {
+        final vm = await yt.videos.streamsClient.getManifest(video.id, ytClients: [YoutubeApiClient.androidVr]);
+        final aud = vm.audioOnly.where((a) => a.container.name == 'mp4').toList()
+          ..sort((a, b) => a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond));
+        final vids = vm.videoOnly.where((v) => v.container.name == 'mp4').toList()
+          ..sort((a, b) => a.videoResolution.height.compareTo(b.videoResolution.height));
+        if (aud.isNotEmpty && vids.isNotEmpty) {
+          final v = vids.firstWhere((v) => v.videoResolution.height >= 360, orElse: () => vids.last);
+          final h = v.videoResolution.height;
+          final Quality q = (
+            label: '${h}p',
+            url: v.url.toString(),
+            info: '',
+            key: '${video.id.value}_${h}p',
+            video: v,
+            audio: aud.last,
+          );
+          return await downloadStreams(q, video.title, onProgress: onProgress, cancelled: cancelled);
+        }
+      } on TranslateException {
+        // ننتقل للطريقة العادية بالأسفل
+      } catch (_) {}
+
       final manifest = await yt.videos.streamsClient.getManifest(video.id);
       if (manifest.muxed.isEmpty) {
         throw TranslateException(tr('لا توجد نسخة قابلة للتحميل لهذا الفيديو.', 'There is no downloadable version of this video.'));
@@ -561,7 +597,7 @@ class LinkExtractor {
     final yt = YoutubeExplode();
     try {
       final video = await yt.videos.get(text);
-      final manifest = await yt.videos.streamsClient.getManifest(video.id);
+      final manifest = await _ytManifest(yt, video.id);
       String mb(num b) => (b / 1048576).toStringAsFixed(1);
 
       final muxed = manifest.muxed.toList()
