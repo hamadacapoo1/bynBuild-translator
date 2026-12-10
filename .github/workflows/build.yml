@@ -63,6 +63,8 @@ jobs:
         run: |
           rm -rf android/app/src/main/res/mipmap-anydpi-v26 android/app/src/main/res/mipmap-anydpi
           if [ -d native/android ]; then cp -r native/android/. android/; fi
+      - name: Apply fixed release signing
+        run: python3 native/tools/patch_signing.py
       - name: Set app version (build number always increases)
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
