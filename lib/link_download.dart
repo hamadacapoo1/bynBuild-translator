@@ -21,11 +21,20 @@ const _ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
 /// جافاسكربت (غير متاح على أندرويد)، وبعض العملاء الأخرى تعطي روابط تُفتح لكن
 /// لا ترسل أي بيانات (يظل التحميل 0%). لذلك نجرّبه أولًا ثم نرجع للافتراضي.
 Future<StreamManifest> _ytManifest(YoutubeExplode yt, VideoId id) async {
+  Object? last;
+  for (final c in [YoutubeApiClient.androidVr, YoutubeApiClient.ios, YoutubeApiClient.android]) {
+    try {
+      final m = await yt.videos.streamsClient.getManifest(id, ytClients: [c]).timeout(const Duration(seconds: 15));
+      if (m.videoOnly.isNotEmpty || m.muxed.isNotEmpty) return m;
+    } catch (e) {
+      last = e;
+    }
+  }
   try {
-    final m = await yt.videos.streamsClient.getManifest(id, ytClients: [YoutubeApiClient.androidVr]);
-    if (m.videoOnly.isNotEmpty && m.audioOnly.isNotEmpty) return m;
-  } catch (_) {}
-  return yt.videos.streamsClient.getManifest(id);
+    return await yt.videos.streamsClient.getManifest(id).timeout(const Duration(seconds: 20));
+  } catch (e) {
+    throw last ?? e;
+  }
 }
 
 bool _isYoutube(Uri u) {
@@ -168,43 +177,78 @@ class LinkDownloader {
   }
 
   /// يحمّل جودة يوتيوب محددة؛ إن كانت صورة فقط يحمّل الصوت ويدمجهما بالكود الأصلي للأندرويد.
+  /// يجرّب عملاء يوتيوب واحدًا بعد الآخر، وإن فشلوا كلهم تظهر في الرسالة تفاصيل كل محاولة.
   Future<Downloaded?> downloadStreams(
     Quality q,
     String title, {
     required void Function(double? progress) onProgress,
     required bool Function() cancelled,
   }) async {
-    final video = q.video!;
-    final audio = q.audio;
+    final id = q.key.substring(0, q.key.lastIndexOf('_'));
+    final want = q.video?.videoResolution.height ?? 360;
+    return _ytAuto(id, title, want, onProgress, cancelled);
+  }
+
+  static final Map<String, ({DateTime t, String msg})> _ytFailed = {};
+
+  /// العملاء بالترتيب: androidVr (لا يحتاج PO token) ثم ios ثم android ثم mweb.
+  static List<(String, YoutubeApiClient)> get _ytClients => [
+        ('androidVr', YoutubeApiClient.androidVr),
+        ('ios', YoutubeApiClient.ios),
+        ('android', YoutubeApiClient.android),
+        ('mweb', YoutubeApiClient.mweb),
+      ];
+
+  static String _short(Object e) {
+    final t = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    return t.length > 90 ? '${t.substring(0, 90)}…' : t;
+  }
+
+  /// يقرأ الـ stream إلى ملف. أول بايتات لازم تصل خلال 12 ثانية وإلا نعتبر هذا الرابط لا يعمل.
+  Future<bool> _pull(YoutubeExplode yt, StreamInfo info, File f, void Function(int n) onBytes, bool Function() cancelled) async {
+    final sink = f.openWrite();
+    final it = StreamIterator(yt.videos.streamsClient.get(info));
+    var first = true;
+    try {
+      while (await it.moveNext().timeout(Duration(seconds: first ? 12 : 25))) {
+        first = false;
+        if (cancelled()) return false;
+        final c = it.current;
+        sink.add(c);
+        onBytes(c.length);
+      }
+    } finally {
+      try {
+        await it.cancel().timeout(const Duration(seconds: 3), onTimeout: () => null);
+      } catch (_) {}
+      await sink.close();
+    }
+    return true;
+  }
+
+  Future<Downloaded?> _ytAuto(
+    String videoId,
+    String title,
+    int wantHeight,
+    void Function(double?) onProgress,
+    bool Function() cancelled,
+  ) async {
     final dir = await getTemporaryDirectory();
-    final webm = video.container.name == 'webm';
-    final ext = webm ? 'webm' : 'mp4';
-    final out = File('${dir.path}/yt_${q.key}.$ext');
-    final name = '${_safeName(title)} (${q.label}).$ext';
+    final out = File('${dir.path}/yt_${videoId}_${wantHeight}p.mp4');
+    final name = '${_safeName(title)} (${wantHeight}p).mp4';
     if (await out.exists() && await out.length() > 0) return (path: out.path, name: name);
 
+    // نفس الفيديو فشل قبل لحظات (مثلًا من الزر ثم من المحاولة الاحتياطية): لا نكرر الانتظار.
+    final prev = _ytFailed[videoId];
+    if (prev != null && DateTime.now().difference(prev.t).inSeconds < 15) {
+      throw TranslateException(prev.msg);
+    }
+
+    final log = <String>[];
     final yt = YoutubeExplode();
     final vf = File('${out.path}.v');
     final af = File('${out.path}.a');
     final part = File('${out.path}.part');
-    final total = video.size.totalBytes + (audio?.size.totalBytes ?? 0);
-    var done = 0;
-
-    Future<bool> fetch(StreamInfo info, File f) async {
-      final sink = f.openWrite();
-      try {
-        await for (final c in yt.videos.streamsClient.get(info).timeout(const Duration(seconds: 20))) {
-          if (cancelled()) return false;
-          sink.add(c);
-          done += c.length;
-          onProgress(total > 0 ? (done / total * 0.97).clamp(0.0, 0.97) : null);
-        }
-      } finally {
-        await sink.close();
-      }
-      return true;
-    }
-
     Future<void> cleanup() async {
       for (final f in [vf, af, part]) {
         try {
@@ -214,37 +258,72 @@ class LinkDownloader {
     }
 
     try {
-      onProgress(0);
-      if (!await fetch(video, vf)) {
-        await cleanup();
-        return null;
+      for (final (cname, client) in _ytClients) {
+        if (cancelled()) return null;
+        onProgress(null);
+        StreamManifest m;
+        try {
+          m = await yt.videos.streamsClient
+              .getManifest(VideoId(videoId), ytClients: [client]).timeout(const Duration(seconds: 15));
+        } catch (e) {
+          log.add('$cname: ${e is TimeoutException ? 'انتهت مهلة جلب البيانات' : _short(e)}');
+          continue;
+        }
+        // الخطة: صورة mp4 أقرب جودة للمطلوبة + صوت m4a، وإلا نسخة جاهزة (صوت وصورة معًا).
+        final vids = m.videoOnly.where((v) => v.container.name == 'mp4').toList()
+          ..sort((a, b) => (a.videoResolution.height - wantHeight).abs().compareTo((b.videoResolution.height - wantHeight).abs()));
+        final auds = m.audioOnly.where((a) => a.container.name == 'mp4').toList()
+          ..sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
+        final muxed = m.muxed.where((v) => v.container.name == 'mp4').toList()
+          ..sort((a, b) => (a.videoResolution.height - wantHeight).abs().compareTo((b.videoResolution.height - wantHeight).abs()));
+        final plans = <(VideoStreamInfo, AudioStreamInfo?)>[];
+        if (vids.isNotEmpty && auds.isNotEmpty) plans.add((vids.first, auds.first));
+        if (muxed.isNotEmpty) plans.add((muxed.first, null));
+        if (plans.isEmpty) {
+          log.add('$cname: لا توجد جودات mp4');
+          continue;
+        }
+        for (final (v, a) in plans) {
+          if (cancelled()) return null;
+          final total = v.size.totalBytes + (a?.size.totalBytes ?? 0);
+          var done = 0;
+          void bytes(int n) {
+            done += n;
+            onProgress(total > 0 ? (done / total * 0.97).clamp(0.0, 0.97) : null);
+          }
+
+          try {
+            if (!await _pull(yt, v, vf, bytes, cancelled)) {
+              await cleanup();
+              return null;
+            }
+            if (a == null) {
+              await vf.rename(out.path);
+              return (path: out.path, name: name);
+            }
+            if (!await _pull(yt, a, af, bytes, cancelled)) {
+              await cleanup();
+              return null;
+            }
+            onProgress(0.98);
+            await _ch.invokeMethod('mux', {'video': vf.path, 'audio': af.path, 'out': part.path, 'webm': false});
+            await part.rename(out.path);
+            return (path: out.path, name: name);
+          } on PlatformException catch (e) {
+            throw TranslateException(tr('تعذّر دمج الصوت مع الفيديو: ${e.message ?? e.code}', 'Could not merge audio with video: ${e.message ?? e.code}'));
+          } catch (e) {
+            log.add('$cname (${v.videoResolution.height}p${a == null ? ' جاهز' : ''}): ${e is TimeoutException ? 'الرابط لا يرسل بيانات' : _short(e)}');
+            await cleanup();
+          }
+        }
       }
-      if (audio == null) {
-        await vf.rename(out.path);
-        return (path: out.path, name: name);
-      }
-      if (!await fetch(audio, af)) {
-        await cleanup();
-        return null;
-      }
-      onProgress(0.98);
-      await _ch.invokeMethod('mux', {'video': vf.path, 'audio': af.path, 'out': part.path, 'webm': webm});
-      await part.rename(out.path);
-      return (path: out.path, name: name);
-    } on PlatformException catch (e) {
-      throw TranslateException(tr('تعذّر دمج الصوت مع الفيديو: ${e.message ?? e.code}', 'Could not merge audio with video: ${e.message ?? e.code}'));
-    } on TimeoutException {
-      throw TranslateException(tr('توقّف التحميل: يوتيوب لا يرسل بيانات لهذه الجودة.', 'Download stopped: YouTube is not sending data for this quality.'));
-    } on YoutubeExplodeException catch (e) {
-      throw TranslateException(tr('تعذّر تحميل الجودة من يوتيوب: ${e.message}', 'Could not download this quality from YouTube: ${e.message}'));
-    } on SocketException {
-      throw TranslateException(_noNet);
-    } on http.ClientException {
-      throw TranslateException(_noNet);
     } finally {
       await cleanup();
       yt.close();
     }
+    final msg = tr('تعذّر التحميل من يوتيوب بكل الطرق:\n${log.join('\n')}', 'Could not download from YouTube with any method:\n${log.join('\n')}');
+    _ytFailed[videoId] = (t: DateTime.now(), msg: msg);
+    throw TranslateException(msg);
   }
 
   /// يحمّل الملف على دفعات (Range). يرجع عدد البايتات، أو -1 عند الإلغاء.
@@ -298,82 +377,24 @@ class LinkDownloader {
     void Function(double?) onProgress,
     bool Function() cancelled,
   ) async {
-    final yt = YoutubeExplode();
-    File? part;
+    onProgress(null);
+    String id;
+    var title = 'video';
     try {
-      onProgress(null);
-      final video = await yt.videos.get(url);
-      final file = File('${dir.path}/yt_${video.id.value}.mp4');
-      final name = '${video.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim()}.mp4';
-      if (await file.exists() && await file.length() > 0) return (path: file.path, name: name);
-
-      // أولًا: عميل androidVr (روابطه تُحمَّل فعلًا): فيديو mp4 صغير + صوت m4a ثم دمجهما.
-      // الترجمة لا تحتاج جودة عالية، فنختار أقل جودة لا تقل عن 360p.
-      try {
-        final vm = await yt.videos.streamsClient.getManifest(video.id, ytClients: [YoutubeApiClient.androidVr]);
-        final aud = vm.audioOnly.where((a) => a.container.name == 'mp4').toList()
-          ..sort((a, b) => a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond));
-        final vids = vm.videoOnly.where((v) => v.container.name == 'mp4').toList()
-          ..sort((a, b) => a.videoResolution.height.compareTo(b.videoResolution.height));
-        if (aud.isNotEmpty && vids.isNotEmpty) {
-          final v = vids.firstWhere((v) => v.videoResolution.height >= 360, orElse: () => vids.last);
-          final h = v.videoResolution.height;
-          final Quality q = (
-            label: '${h}p',
-            url: v.url.toString(),
-            info: '',
-            key: '${video.id.value}_${h}p',
-            video: v,
-            audio: aud.last,
-          );
-          return await downloadStreams(q, video.title, onProgress: onProgress, cancelled: cancelled);
-        }
-      } on TranslateException {
-        // ننتقل للطريقة العادية بالأسفل
-      } catch (_) {}
-
-      final manifest = await yt.videos.streamsClient.getManifest(video.id);
-      if (manifest.muxed.isEmpty) {
-        throw TranslateException(tr('لا توجد نسخة قابلة للتحميل لهذا الفيديو.', 'There is no downloadable version of this video.'));
-      }
-      final info = manifest.muxed.withHighestBitrate();
-      final total = info.size.totalBytes;
-      part = File('${file.path}.part');
-      final sink = part.openWrite();
-      var got = 0;
-      var aborted = false;
-      try {
-        await for (final chunk in yt.videos.streamsClient.get(info).timeout(const Duration(seconds: 20))) {
-          if (cancelled()) {
-            aborted = true;
-            break;
-          }
-          sink.add(chunk);
-          got += chunk.length;
-          onProgress(total > 0 ? got / total : null);
-        }
-      } finally {
-        await sink.close();
-      }
-      if (aborted) {
-        if (await part.exists()) await part.delete();
-        return null;
-      }
-      await part.rename(file.path);
-      return (path: file.path, name: name);
-    } on YoutubeExplodeException catch (e) {
-      try {
-        if (part != null && await part.exists()) await part.delete();
-      } catch (_) {}
-      throw TranslateException(tr('تعذّر جلب الفيديو من يوتيوب: ${e.message}', 'Could not fetch the video from YouTube: ${e.message}'));
+      id = VideoId(url).value;
     } catch (_) {
-      try {
-        if (part != null && await part.exists()) await part.delete();
-      } catch (_) {}
-      rethrow;
+      throw TranslateException(tr('رابط يوتيوب غير صحيح.', 'Invalid YouTube link.'));
+    }
+    final yt = YoutubeExplode();
+    try {
+      title = (await yt.videos.get(id).timeout(const Duration(seconds: 15))).title;
+    } catch (_) {
+      // نكمل بعنوان افتراضي
     } finally {
       yt.close();
     }
+    // للترجمة والتحميل السريع نكتفي بـ 360p تقريبًا
+    return _ytAuto(id, title, 360, onProgress, cancelled);
   }
 }
 

@@ -9,7 +9,8 @@ import 'package:path_provider/path_provider.dart';
 import 'settings.dart' show tr, Sfx;
 
 /// مفتاح API المدمج في التطبيق (Groq). لتغييره عدّل القيمة أدناه ثم أعد البناء.
-const kDefaultApiKey = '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';
+/// (اختياري: لو ضفت Secret باسم GROQ_API_KEY في GitHub فإنه يحل محل هذه القيمة وقت البناء.)
+const kDefaultApiKey = String.fromEnvironment('GROQ_API_KEY', defaultValue: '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');
 
 /// طول المقطع الصوتي الذي يُترجم في كل طلب (بالثواني).
 const kChunkSec = 300;

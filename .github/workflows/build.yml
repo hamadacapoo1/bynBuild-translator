@@ -9,6 +9,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # مستودع الإصدارات العام الذي يقرأ منه التطبيق (kGithubRepo في updater.dart)
+      RELEASES_REPO: hamadacapoo1/bynBuild-video_translator
+      # توكن بصلاحية Contents: write على مستودع الإصدارات (يُضاف كـ Secret في هذا المستودع)
+      RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN || secrets.RELEASE_TOKEN || secrets.PUBLISH_TOKEN || secrets.GH_PAT }}
     steps:
       - uses: actions/checkout@v4
       - name: Detect version and decide whether to tag a release
@@ -16,20 +21,28 @@ jobs:
         run: |
           V=$(grep -E '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*([^+[:space:]]*).*/\1/')
           RELEASE=false
+          EXT=false
           TAG="v$V"
+          SRC=origin
+          if [ -n "$RELEASES_TOKEN" ] && [ -n "$RELEASES_REPO" ]; then
+            EXT=true
+            SRC="https://x-access-token:${RELEASES_TOKEN}@github.com/${RELEASES_REPO}.git"
+          fi
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             RELEASE=true
             TAG="$GITHUB_REF_NAME"
-          elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+          elif git ls-remote --exit-code --tags "$SRC" "refs/tags/$TAG" >/dev/null 2>&1; then
             echo "Tag $TAG already exists - skipping release (bump version in pubspec.yaml to publish a new one)"
           else
             RELEASE=true
           fi
+          echo "external=$EXT" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
           echo "Version: $V | Tag: $TAG | Release: $RELEASE"
           echo "### Release" >> "$GITHUB_STEP_SUMMARY"
-          echo "Version $V -> tag $TAG -> publish release: $RELEASE (branch: $GITHUB_REF_NAME)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Version $V -> tag $TAG -> publish release: $RELEASE (branch: $GITHUB_REF_NAME) | publish to public releases repo: $EXT" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$EXT" = false ]; then echo "WARNING: no RELEASES_TOKEN secret - the release goes to this (private) repo, so the app cannot see it." >> "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -64,6 +77,11 @@ jobs:
           rm -rf android/app/src/main/res/mipmap-anydpi-v26 android/app/src/main/res/mipmap-anydpi
           if [ -d native/android ]; then cp -r native/android/. android/; fi
       - name: Apply fixed release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: python3 native/tools/patch_signing.py
       - name: Set app version (build number always increases)
         run: |
@@ -74,7 +92,13 @@ jobs:
           fi
           grep '^version' pubspec.yaml
       - run: flutter pub get
-      - run: flutter build apk --release
+      - name: Build APK
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          ARGS=""
+          if [ -n "$GROQ_API_KEY" ]; then ARGS="--dart-define=GROQ_API_KEY=$GROQ_API_KEY"; fi
+          flutter build apk --release $ARGS
       - name: Show APK signing fingerprint
         run: |
           AS=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -1)
@@ -84,8 +108,17 @@ jobs:
         with:
           name: app-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
-      - name: Publish GitHub Release
-        if: steps.ver.outputs.release == 'true'
+      - name: Publish release to the public releases repo (the app reads this one)
+        if: steps.ver.outputs.release == 'true' && steps.ver.outputs.external == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ env.RELEASES_REPO }}
+          token: ${{ env.RELEASES_TOKEN }}
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
+          files: build/app/outputs/flutter-apk/app-release.apk
+      - name: Publish GitHub Release (this repo only)
+        if: steps.ver.outputs.release == 'true' && steps.ver.outputs.external != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}

@@ -12,7 +12,7 @@ import 'settings.dart' show tr, Sfx;
 
 /// ⚠️ غيّر هذا السطر إلى مستودعك على GitHub بالشكل: اسم-الحساب/اسم-المستودع
 /// مثال: 'ahmed123/video_translator'
-const kGithubRepo = 'hamadacapoo1/bynBuild-video_translator';
+const kGithubRepo = 'hamadacapoo1/bynBuild-translator';
 
 class UpdateInfo {
   UpdateInfo({required this.version, required this.notes, required this.url});
