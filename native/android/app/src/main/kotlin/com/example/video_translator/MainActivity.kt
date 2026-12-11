@@ -85,25 +85,176 @@ class MainActivity : FlutterActivity() {
     // ───────────── استقبال الروابط المشارَكة من التطبيقات الأخرى ─────────────
     private var shareChannel: MethodChannel? = null
     private var pendingShare: String? = null
+    private var pendingEvent: Map<String, Any?>? = null
+    private var dartReady = false
+    private val copyWorker = Executors.newSingleThreadExecutor()
+
+    private fun isVideoShare(i: android.content.Intent?): Boolean =
+        i != null && i.action == android.content.Intent.ACTION_SEND && (i.type ?: "").startsWith("video/")
 
     private fun readShared(i: android.content.Intent?): String? {
-        if (i == null || i.action != android.content.Intent.ACTION_SEND) return null
+        if (i == null || i.action != android.content.Intent.ACTION_SEND || isVideoShare(i)) return null
         val t = i.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString()
         return if (t.isNullOrBlank()) null else t
+    }
+
+    /** يرسل حدثًا للواجهة (أمر من الأزرار العايمة أو فيديو مُشارَك)، أو يحتفظ به حتى تجهز الواجهة. */
+    private fun deliver(ev: Map<String, Any?>) {
+        val ch = shareChannel
+        if (ch != null && dartReady) ch.invokeMethod("event", ev) else pendingEvent = ev
+    }
+
+    /** ينسخ الفيديو المُشارَك إلى مجلد الكاش بعيدًا عن خيط الواجهة. */
+    private fun copyShared(uri: android.net.Uri) {
+        copyWorker.execute {
+            try {
+                var name = "video_${System.currentTimeMillis()}.mp4"
+                try {
+                    contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val n = c.getString(0)
+                            if (!n.isNullOrBlank()) name = n
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+                val dir = File(cacheDir, "shared")
+                dir.mkdirs()
+                val safe = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val out = File(dir, "${System.currentTimeMillis()}_$safe")
+                val ins = contentResolver.openInputStream(uri) ?: throw IllegalStateException("no stream")
+                ins.use { input -> out.outputStream().use { o -> input.copyTo(o) } }
+                ui.post { deliver(mapOf("type" to "file", "path" to out.absolutePath, "name" to name)) }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun takeEvent(i: android.content.Intent?) {
+        if (i == null) return
+        val qa = i.getStringExtra("vt_action")
+        if (qa != null) {
+            val u = i.getStringExtra("vt_url") ?: ""
+            i.removeExtra("vt_action")
+            i.removeExtra("vt_url")
+            deliver(mapOf("type" to "quick", "action" to qa, "url" to u))
+            return
+        }
+        if (isVideoShare(i)) {
+            val uri: android.net.Uri? = if (Build.VERSION.SDK_INT >= 33) {
+                i.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION") i.getParcelableExtra(android.content.Intent.EXTRA_STREAM)
+            }
+            if (uri != null) copyShared(uri)
+        }
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         val fromHistory = (intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
-        if (savedInstanceState == null && !fromHistory) pendingShare = readShared(intent)
+        if (savedInstanceState == null && !fromHistory) {
+            pendingShare = readShared(intent)
+            takeEvent(intent)
+        }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        takeEvent(intent)
         val t = readShared(intent) ?: return
         val ch = shareChannel
         if (ch != null) ch.invokeMethod("shared", t) else pendingShare = t
+    }
+
+    private fun a11yEnabled(): Boolean {
+        return try {
+            val s = android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+            s.split(':').any { it.startsWith("$packageName/") && it.endsWith("VtAccessibilityService") }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun canOverlay(): Boolean =
+        Build.VERSION.SDK_INT < 23 || android.provider.Settings.canDrawOverlays(this)
+
+    /** قناة الأزرار العايمة وأدوات النظام (مشاركة نص، الرجوع للتطبيق السابق). */
+    private fun setupOverlay(engine: FlutterEngine) {
+        MethodChannel(engine.dartExecutor.binaryMessenger, "overlay").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "state" -> result.success(
+                    mapOf(
+                        "overlay" to canOverlay(),
+                        "bubble" to BubbleService.running,
+                        "a11y" to a11yEnabled(),
+                        "a11yConnected" to (VtAccessibilityService.instance != null),
+                    )
+                )
+                "request_overlay" -> try {
+                    startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                    )
+                    result.success(true)
+                } catch (_: Throwable) {
+                    result.success(false)
+                }
+                "start_bubble" -> {
+                    if (!canOverlay()) {
+                        result.success(false)
+                    } else {
+                        try {
+                            BubbleService.start(this)
+                            result.success(true)
+                        } catch (_: Throwable) {
+                            result.success(false)
+                        }
+                    }
+                }
+                "stop_bubble" -> {
+                    BubbleService.stop(this)
+                    result.success(true)
+                }
+                "open_accessibility" -> try {
+                    startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    result.success(true)
+                } catch (_: Throwable) {
+                    result.success(false)
+                }
+                "open_app_details" -> try {
+                    startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                    )
+                    result.success(true)
+                } catch (_: Throwable) {
+                    result.success(false)
+                }
+                "move_to_back" -> {
+                    moveTaskToBack(true)
+                    result.success(true)
+                }
+                "share_text" -> {
+                    val t = call.argument<String>("text") ?: ""
+                    try {
+                        val i = android.content.Intent(android.content.Intent.ACTION_SEND)
+                        i.type = "text/plain"
+                        i.putExtra(android.content.Intent.EXTRA_TEXT, t)
+                        startActivity(android.content.Intent.createChooser(i, null))
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private val pending = HashMap<Int, MethodChannel.Result>()
@@ -130,11 +281,16 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         setupBurn(flutterEngine)
+        setupOverlay(flutterEngine)
         shareChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "share_intent").also { ch ->
             ch.setMethodCallHandler { call, result ->
                 if (call.method == "initial") {
                     result.success(pendingShare)
                     pendingShare = null
+                } else if (call.method == "initial_event") {
+                    dartReady = true
+                    result.success(pendingEvent)
+                    pendingEvent = null
                 } else result.notImplemented()
             }
         }

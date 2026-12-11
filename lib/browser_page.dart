@@ -9,10 +9,13 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import 'background.dart';
 import 'browser_lock.dart';
+import 'browser_longpress.dart';
 import 'browser_translate_btn.dart';
 import 'downloads_manager.dart';
 import 'downloads_page.dart';
 import 'instagram.dart';
+import 'overlay_page.dart' show kOverlayCh;
+import 'saved_list.dart';
 import 'link_download.dart';
 import 'queue_manager.dart';
 import 'settings.dart' show Sfx, tr;
@@ -315,9 +318,120 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   }
 
 
+
+  // ───────────────────────── قايمة الضغط المطول ─────────────────────────
+
+  Future<void> _lpCopy(String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    _snack(tr('تم النسخ', 'Copied'));
+  }
+
+  Future<void> _lpShare(String text) async {
+    try {
+      await kOverlayCh.invokeMethod('share_text', {'text': text});
+    } catch (_) {
+      await _lpCopy(text);
+    }
+  }
+
+  Future<void> _lpOpenTab(_Tab tab, String url) async {
+    final ok = await _openTab(incognito: tab.incognito, url: url);
+    if (ok) _snack(tr('فُتح في تبويب جديد', 'Opened in a new tab'));
+  }
+
+  Future<void> _lpSave(String url, String title) async {
+    final added = await SavedList.I.add(url, title: title);
+    _snack(added ? tr('أُضيف للقايمة المحفوظة ✓', 'Added to the saved list ✓') : tr('موجود في القايمة بالفعل.', 'Already in the list.'));
+  }
+
+  void _lpVideoJob(_Tab tab, String page, String url, String title, {bool dl = false, bool live = false}) {
+    _onVt(tab, jsonEncode({'page': page, 'url': url, 'title': title, 'dl': dl, 'live': live}));
+  }
+
+  Future<void> _onLp(_Tab tab, String raw) async {
+    if (!mounted || !identical(tab, _active)) return;
+    Map<String, dynamic> m;
+    try {
+      m = jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return;
+    }
+    final href = '${m['href'] ?? ''}';
+    final img = '${m['img'] ?? ''}';
+    final video = '${m['video'] ?? ''}';
+    final page = '${m['page'] ?? ''}';
+    final title = '${m['title'] ?? ''}'.trim();
+    final hasVideo = m['hasVideo'] == true;
+    final linkOk = href.startsWith('http');
+    final imgOk = img.startsWith('http');
+    if (!linkOk && !imgOk && !hasVideo) return;
+    HapticFeedback.mediumImpact();
+
+    final inc = tab.incognito;
+    // أهداف الفيديو: لو الضغط على عنصر فيديو فالصفحة الحالية، ولو على رابط فرابط الصفحة المرتبط به.
+    final vPage = hasVideo ? page : (linkOk ? href : '');
+    final vUrl = hasVideo ? video : '';
+    final canVideo = !inc && vPage.startsWith('http');
+    final shown = linkOk ? href : (hasVideo ? page : img);
+
+    final acts = <(IconData, String, VoidCallback)>[];
+    if (linkOk) {
+      acts.add((Icons.open_in_new_rounded, tr('فتح في تبويب جديد', 'Open in new tab'), () => _lpOpenTab(tab, href)));
+      acts.add((Icons.copy_rounded, tr('نسخ الرابط', 'Copy link'), () => _lpCopy(href)));
+      acts.add((Icons.share_rounded, tr('مشاركة الرابط', 'Share link'), () => _lpShare(href)));
+    }
+    if (canVideo) {
+      acts.add((Icons.download_rounded, tr('تحميل الفيديو', 'Download video'), () => _lpVideoJob(tab, vPage, vUrl, title, dl: true)));
+      acts.add((Icons.translate_rounded, tr('ترجمة الفيديو', 'Translate video'), () => _lpVideoJob(tab, vPage, vUrl, title)));
+      if (hasVideo) {
+        acts.add((Icons.subtitles_rounded, tr('ترجمة هنا (بدون حفظ)', 'Translate here (no save)'), () => _lpVideoJob(tab, vPage, vUrl, title, live: true)));
+      }
+      acts.add((Icons.bookmark_add_rounded, tr('إضافة للقايمة المحفوظة', 'Add to saved list'), () => _lpSave(vPage, title)));
+    }
+    if (hasVideo && !linkOk) {
+      acts.add((Icons.link_rounded, tr('نسخ رابط الصفحة', 'Copy page link'), () => _lpCopy(page)));
+      acts.add((Icons.share_rounded, tr('مشاركة رابط الصفحة', 'Share page link'), () => _lpShare(page)));
+    }
+    if (imgOk) {
+      acts.add((Icons.image_outlined, tr('فتح الصورة في تبويب جديد', 'Open image in new tab'), () => _lpOpenTab(tab, img)));
+      acts.add((Icons.copy_rounded, tr('نسخ رابط الصورة', 'Copy image link'), () => _lpCopy(img)));
+    }
+    if (acts.isEmpty) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF1B1B2F),
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(shown, maxLines: 2, overflow: TextOverflow.ellipsis, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12.5, color: Colors.white60)),
+            ),
+            for (final a in acts)
+              ListTile(
+                leading: Icon(a.$1),
+                title: Text(a.$2),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  a.$3();
+                },
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   // ───────────────────────── زر "ترجمه" تحت الفيديو ─────────────────────────
 
+  void _injectLp(_Tab tab) {
+    tab.controller.runJavaScript(kLpJs).catchError((_) {});
+  }
+
   void _injectVt(_Tab tab) {
+    _injectLp(tab);
     if (tab.incognito) return;
     tab.controller.runJavaScript(kVtJs).catchError((_) {});
   }
@@ -738,6 +852,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     if (!incognito) {
       c.addJavaScriptChannel('VT', onMessageReceived: (m) => _onVt(tab, m.message));
     }
+    c.addJavaScriptChannel('LP', onMessageReceived: (m) => _onLp(tab, m.message));
     if (lazy) {
       tab.pending = start;
     } else {

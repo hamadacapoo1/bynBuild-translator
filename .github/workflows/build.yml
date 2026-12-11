@@ -72,6 +72,8 @@ jobs:
         run: python3 native/tools/patch_share_intent.py
       - name: Add background service and permissions
         run: python3 native/tools/patch_background.py
+      - name: Add floating bubble, accessibility backup and video share
+        run: python3 native/tools/patch_overlay.py
       - name: Copy custom native code
         run: |
           rm -rf android/app/src/main/res/mipmap-anydpi-v26 android/app/src/main/res/mipmap-anydpi

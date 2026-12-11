@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'app_lock.dart';
 import 'downloads_manager.dart';
 import 'queue_manager.dart';
+import 'saved_list.dart';
 import 'settings.dart';
 import 'translator.dart';
 
@@ -16,11 +17,13 @@ class AppMenu extends StatelessWidget {
     required this.onDownloads,
     required this.onHistory,
     required this.onUpdate,
+    required this.onSaved,
+    required this.onOverlay,
   });
 
   final Lang lang;
   final ValueChanged<Lang> onLang;
-  final VoidCallback onQueue, onDownloads, onHistory, onUpdate;
+  final VoidCallback onQueue, onDownloads, onHistory, onUpdate, onSaved, onOverlay;
 
   Widget _section(String text) => Padding(
         padding: const EdgeInsetsDirectional.fromSTEB(20, 18, 20, 6),
@@ -33,7 +36,7 @@ class AppMenu extends StatelessWidget {
       backgroundColor: const Color(0xFF14152A),
       child: SafeArea(
         child: ListenableBuilder(
-          listenable: Listenable.merge([AppSettings.I, QueueManager.I, DownloadsManager.I]),
+          listenable: Listenable.merge([AppSettings.I, QueueManager.I, DownloadsManager.I, SavedList.I]),
           builder: (context, _) {
             final s = AppSettings.I;
             final q = QueueManager.I;
@@ -91,6 +94,19 @@ class AppMenu extends StatelessWidget {
                   },
                 ),
                 ListTile(
+                  leading: Icon(Icons.bookmark_rounded, color: kLight),
+                  title: Text(tr('القايمة المحفوظة', 'Saved list')),
+                  subtitle: Text(
+                      SavedList.I.items.isEmpty
+                          ? tr('فيديوهات تحفظها لتحمّلها أو تترجمها بعدين', 'Videos you keep to download or translate later')
+                          : tr('${SavedList.I.items.length} فيديو محفوظ', '${SavedList.I.items.length} saved videos'),
+                      style: const TextStyle(fontSize: 12)),
+                  onTap: () {
+                    Navigator.pop(context);
+                    onSaved();
+                  },
+                ),
+                ListTile(
                   leading: Icon(Icons.history_rounded, color: kLight),
                   title: Text(tr('السجل والمساحة', 'History & storage')),
                   subtitle: Text(
@@ -122,6 +138,15 @@ class AppMenu extends StatelessWidget {
                 ),
                 const Divider(color: Colors.white12),
                 _section(tr('الإعدادات', 'Settings')),
+                ListTile(
+                  leading: Icon(Icons.bubble_chart_rounded, color: kLight),
+                  title: Text(tr('الأزرار فوق التطبيقات الأخرى', 'Buttons over other apps')),
+                  subtitle: Text(tr('فقاعة عايمة + خدمة إمكانية الوصول (احتياطي)', 'Floating bubble + accessibility service (backup)'), style: const TextStyle(fontSize: 12)),
+                  onTap: () {
+                    Navigator.pop(context);
+                    onOverlay();
+                  },
+                ),
                 ListTile(
                   leading: Icon(Icons.translate_rounded, color: kLight),
                   title: Text(tr('لغة التطبيق', 'App language')),

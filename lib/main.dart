@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,10 +18,12 @@ import 'browser_page.dart';
 import 'history.dart';
 import 'instagram.dart';
 import 'link_download.dart';
+import 'overlay_page.dart';
 import 'player_page.dart';
 import 'settings.dart';
 import 'queue_manager.dart';
 import 'queue_page.dart';
+import 'saved_list.dart';
 import 'translator.dart';
 import 'updater.dart';
 
@@ -29,6 +32,7 @@ Future<void> main() async {
   MediaKit.ensureInitialized();
   await AppSettings.I.load();
   await DownloadsManager.I.load();
+  await SavedList.I.load();
   runApp(const App());
 }
 
@@ -102,6 +106,7 @@ class _HomePageState extends State<HomePage> {
     // رابط يصل أثناء فتح التطبيق (مشاركة من تطبيق آخر)
     _shareCh.setMethodCallHandler((call) async {
       if (call.method == 'shared') _onShared(call.arguments as String?);
+      if (call.method == 'event') _onEvent(call.arguments);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
@@ -112,6 +117,11 @@ class _HomePageState extends State<HomePage> {
       try {
         final t = await _shareCh.invokeMethod<String>('initial');
         if (t != null) _onShared(t);
+      } catch (_) {}
+      // فيديو مُشارَك كملف، أو أمر جاء من الأزرار العايمة فوق التطبيقات الأخرى
+      try {
+        final ev = await _shareCh.invokeMethod<Object>('initial_event');
+        if (ev != null) _onEvent(ev);
       } catch (_) {}
     });
   }
@@ -173,19 +183,63 @@ class _HomePageState extends State<HomePage> {
     } catch (_) {}
   }
 
-  /// يلتقط أول رابط من النص المشارَك ويضعه في خانة "ترجمة فيديو من رابط".
+  String? _firstUrl(String? raw) {
+    final m = RegExp(r'https?://[^\s]+', caseSensitive: false).firstMatch(raw ?? '');
+    if (m == null) return null;
+    return m.group(0)!.replaceAll(RegExp(r'[)\]}>.,;!؟،"\x27]+$'), '');
+  }
+
+  Future<void> _moveToBack() async {
+    try {
+      await kOverlayCh.invokeMethod('move_to_back');
+    } catch (_) {}
+  }
+
+  /// رابط وصل من تطبيق آخر (مشاركة): نسأل المستخدم يحفظ أم يترجم أم يضيف للقايمة.
   Future<void> _onShared(String? raw) async {
     if (!mounted) return;
-    final m = RegExp(r'https?://[^\s]+', caseSensitive: false).firstMatch(raw ?? '');
-    if (m == null) {
+    final url = _firstUrl(raw);
+    if (url == null) {
       _snack(tr('لم أجد رابطًا في المحتوى المشارَك.', 'No link found in the shared content.'));
       return;
     }
-    final url = m.group(0)!.replaceAll(RegExp(r'[)\]}>.,;!؟،"\x27]+$'), '');
-    if (_downloading) {
-      _snack(tr('انتظر انتهاء التحميل الحالي ثم شارك الرابط مرة أخرى.', 'Wait for the current download to finish, then share the link again.'));
-      return;
-    }
+    await _handleIncomingLink(url);
+  }
+
+  Future<String?> _askIncomingAction(String url) {
+    Widget opt(IconData i, String t, String sub, String v, BuildContext ctx) => ListTile(
+          leading: Icon(i, color: kLight),
+          title: Text(t),
+          subtitle: Text(sub, style: const TextStyle(fontSize: 12)),
+          onTap: () => Navigator.pop(ctx, v),
+        );
+    return showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF1B1B2F),
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+              child: Text(tr('وصلني رابط فيديو', 'Video link received'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(url, maxLines: 2, overflow: TextOverflow.ellipsis, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+            ),
+            opt(Icons.download_rounded, tr('حفظ الفيديو', 'Save video'), tr('تحميل الفيديو في المعرض بدون ترجمة', 'Download to the gallery without translating'), 'save', ctx),
+            opt(Icons.translate_rounded, tr('ترجمة الفيديو', 'Translate video'), tr('تحميل الفيديو وترجمته', 'Download and translate'), 'translate', ctx),
+            opt(Icons.bookmark_add_rounded, tr('إضافة للقايمة', 'Add to list'), tr('احفظه لتحمّله أو تترجمه بعدين', 'Keep it to download or translate later'), 'list', ctx),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  /// forced: 'save' | 'translate' | 'list' (من الأزرار العايمة). back: الرجوع للتطبيق السابق بعد التنفيذ.
+  Future<void> _handleIncomingLink(String url, {String? forced, bool back = false}) async {
+    if (!mounted) return;
     Navigator.of(context).popUntil((r) => r.isFirst); // العودة للشاشة الرئيسية
     setState(() {
       _linkCtrl.text = url;
@@ -193,8 +247,113 @@ class _HomePageState extends State<HomePage> {
       _options = [];
       _igPrompted = false;
     });
-    _snack(tr('تم استلام الرابط ✓ اختر الإجراء المناسب.', 'Link received ✓ choose an action.'));
+    final act = forced ?? await _askIncomingAction(url);
+    if (!mounted) return;
+    if (act == null) {
+      await _onLinkChanged(url); // أغلق القايمة: يبقى الرابط في الخانة كما كان
+      return;
+    }
+    if (act == 'list') {
+      final added = await SavedList.I.add(url);
+      _snack(added ? tr('أُضيف للقايمة المحفوظة ✓', 'Added to the saved list ✓') : tr('موجود في القايمة بالفعل.', 'Already in the list.'));
+      if (back) await _moveToBack();
+      return;
+    }
+    if (_downloading) {
+      _snack(tr('انتظر انتهاء التحميل الحالي ثم جرّب مرة أخرى.', 'Wait for the current download to finish, then try again.'));
+      if (back) await _moveToBack();
+      return;
+    }
     await _onLinkChanged(url);
+    if (!mounted) return;
+    if (back) {
+      _snack(tr('بدأ التحميل… هتلاقيه في تبويب التحميلات.', 'Download started… find it in the Downloads tab.'));
+      unawaited(_fromLink(saveOnly: act == 'save'));
+      await Future.delayed(const Duration(milliseconds: 1500));
+      await _moveToBack();
+    } else {
+      await _fromLink(saveOnly: act == 'save');
+    }
+  }
+
+  Future<void> _onEvent(Object? raw) async {
+    if (raw is! Map || !mounted) return;
+    final m = Map<String, dynamic>.from(raw);
+    switch ('${m['type']}') {
+      case 'file':
+        await _onSharedFile('${m['path']}', '${m['name']}');
+        break;
+      case 'quick':
+        final url = _firstUrl('${m['url']}');
+        if (url == null) {
+          _snack(tr('انسخ رابط الفيديو أولًا ثم اضغط الزر.', 'Copy the video link first, then tap the button.'));
+          await _moveToBack();
+          return;
+        }
+        final a = '${m['action']}';
+        final forced = a == 'list' ? 'list' : (a == 'translate' ? 'translate' : 'save');
+        await _handleIncomingLink(url, forced: forced, back: forced != 'translate');
+        break;
+    }
+  }
+
+  /// فيديو مُشارَك كملف من تطبيق آخر (معرض، واتساب…): حفظ أو ترجمة أو إضافة للطابور.
+  Future<void> _onSharedFile(String path, String name) async {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    Widget opt(IconData i, String t, String sub, String v, BuildContext ctx) => ListTile(
+          leading: Icon(i, color: kLight),
+          title: Text(t),
+          subtitle: Text(sub, style: const TextStyle(fontSize: 12)),
+          onTap: () => Navigator.pop(ctx, v),
+        );
+    final act = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF1B1B2F),
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+              child: Text(tr('وصلني فيديو', 'Video received'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+            ),
+            opt(Icons.save_alt_rounded, tr('حفظ الفيديو', 'Save video'), tr('حفظ نسخة في المعرض', 'Save a copy to the gallery'), 'save', ctx),
+            opt(Icons.translate_rounded, tr('ترجمة الفيديو', 'Translate video'), tr('فتحه وترجمته الآن', 'Open and translate now'), 'translate', ctx),
+            opt(Icons.queue_play_next_rounded, tr('إضافة لطابور الترجمة', 'Add to translation queue'), tr('يُترجم بعد الفيديوهات اللي قبله', 'Translated after the videos before it'), 'queue', ctx),
+          ]),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (act == null) {
+      try {
+        await File(path).delete();
+      } catch (_) {}
+      return;
+    }
+    if (act == 'save') {
+      try {
+        final where = await LinkDownloader.saveToGallery(path, name);
+        _snack(tr('تم حفظ الفيديو في: $where', 'Video saved to: $where'));
+      } on TranslateException catch (e) {
+        _snack(e.message);
+      } catch (e) {
+        _snack(tr('تعذّر حفظ الفيديو: $e', 'Could not save the video: $e'));
+      }
+      try {
+        await File(path).delete();
+      } catch (_) {}
+    } else if (act == 'queue') {
+      final n = await QueueManager.I.add([(path: path, name: name)], _lang);
+      _snack(n > 0 ? tr('أُضيف الفيديو لطابور الترجمة ✓', 'Video added to the translation queue ✓') : tr('هذا الفيديو موجود في الطابور بالفعل.', 'This video is already in the queue.'));
+    } else {
+      await _open(path, name);
+    }
   }
 
   Future<void> _load() async {
@@ -866,6 +1025,11 @@ class _HomePageState extends State<HomePage> {
       onDownloads: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DownloadsPage())),
       onHistory: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HistoryPage())),
       onUpdate: () => UpdateChecker.checkAndShow(context),
+      onSaved: () async {
+        final r = await Navigator.of(context).push<SavedPick>(MaterialPageRoute(builder: (_) => const SavedListPage()));
+        if (r != null && mounted) await _handleIncomingLink(r.url, forced: r.saveOnly ? 'save' : 'translate');
+      },
+      onOverlay: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const OverlayPage())),
     );
     return Scaffold(
       key: _sk,
