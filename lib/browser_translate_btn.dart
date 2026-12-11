@@ -134,6 +134,63 @@ const _kVtJsRaw = r'''
     return res;
   }
 
+  // إنستجرام: نجلب رابط الفيديو من داخل الصفحة نفسها (نفس الجلسة والكوكيز) لأن الطلب من التطبيق قد يرد فارغًا.
+  function isIg() { return /(^|\.)instagram\.com$/i.test(location.hostname); }
+  function igCode() {
+    var m = location.pathname.match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
+    return m ? m[1] : '';
+  }
+  function igId(code) {
+    var a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    if (code.length > 28) code = code.substring(0, code.length - 28);
+    var id = BigInt(0), b = BigInt(64);
+    for (var i = 0; i < code.length; i++) {
+      var k = a.indexOf(code.charAt(i));
+      if (k < 0) return '';
+      id = id * b + BigInt(k);
+    }
+    return id.toString();
+  }
+  function igPickUrl(j) {
+    var it = j && j.items && j.items[0];
+    if (!it) return '';
+    var vv = it.video_versions;
+    if ((!vv || !vv.length) && it.carousel_media) {
+      for (var i = 0; i < it.carousel_media.length; i++) {
+        var cv = it.carousel_media[i].video_versions;
+        if (cv && cv.length) { vv = cv; break; }
+      }
+    }
+    return (vv && vv.length && vv[0].url) ? vv[0].url : '';
+  }
+  function igDom() {
+    try {
+      var h = document.documentElement.innerHTML.replace(/\\\//g, '/').replace(/\\u0026/g, '&').replace(/&amp;/g, '&');
+      var res = [/"video_versions":\[\{[^\]]*?"url":"(https:[^"]+)"/, /"video_url":"(https:[^"]+)"/, /"playable_url(?:_quality_hd)?":"(https:[^"]+)"/];
+      for (var i = 0; i < res.length; i++) {
+        var m = res[i].exec(h);
+        if (m && m[1]) return m[1];
+      }
+    } catch (e) {}
+    return '';
+  }
+  function igResolve(cb) {
+    var done = false;
+    function fin(u) { if (done) return; done = true; cb(u || ''); }
+    setTimeout(function () { fin(igDom()); }, 12000);
+    try {
+      var code = igCode(), id = code ? igId(code) : '';
+      if (!id) { fin(igDom()); return; }
+      var csrf = (document.cookie.match(/csrftoken=([^;]+)/) || [])[1] || '';
+      var h = { 'X-IG-App-ID': '936619743392459', 'X-ASBD-ID': '129477', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRFToken': csrf };
+      try { var c = sessionStorage.getItem('www-claim-v2'); if (c) h['X-IG-WWW-Claim'] = c; } catch (e) {}
+      fetch('/api/v1/media/' + id + '/info/', { credentials: 'include', headers: h })
+        .then(function (r) { return r.json(); })
+        .then(function (j) { fin(igPickUrl(j) || igDom()); })
+        .catch(function () { fin(igDom()); });
+    } catch (e) { fin(igDom()); }
+  }
+
   function onTap(ev, mode) {
     ev.preventDefault();
     ev.stopPropagation();
@@ -147,13 +204,20 @@ const _kVtJsRaw = r'''
     else if (mode === 'live') { busyL = true; clearTimeout(resetL); }
     else { busyT = true; clearTimeout(resetT); }
     setLabel('\u23F3 __BUSY__', mode);
-    try {
-      VT.postMessage(JSON.stringify({
-        page: location.href, url: url, title: document.title || '', blob: blob,
-        dl: mode === 'dl', live: mode === 'live'
-      }));
-    } catch (e) {
-      window.__vtState(mode === 'dl' ? 'derr' : (mode === 'live' ? 'lerr' : 'err'));
+    function send(u) {
+      try {
+        VT.postMessage(JSON.stringify({
+          page: location.href, url: u, title: document.title || '', blob: blob,
+          dl: mode === 'dl', live: mode === 'live'
+        }));
+      } catch (e) {
+        window.__vtState(mode === 'dl' ? 'derr' : (mode === 'live' ? 'lerr' : 'err'));
+      }
+    }
+    if (isIg() && !isHttp(url)) {
+      igResolve(function (u) { send(isHttp(u) ? u : url); });
+    } else {
+      send(url);
     }
   }
 

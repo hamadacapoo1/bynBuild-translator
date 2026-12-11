@@ -401,7 +401,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       pct(0);
       void dlProg(double? p) => pct(p == null ? 0 : (p * 30).round());
       Downloaded? r;
-      if (j.page.startsWith('http')) {
+      if (j.page.startsWith('http') && !(j.page.contains('instagram.com') && j.url.startsWith('http'))) {
         try {
           final ex = await LinkExtractor().extract(j.page);
           if (ex.options.isNotEmpty) r = await _vtGetQuality(dl, j, _vtLowest(ex.options), dlProg);
@@ -462,7 +462,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     Quality? chosen;
     var exTitle = '';
     String? exPage;
-    if (page.startsWith('http')) {
+    final igDirect = page.contains('instagram.com') && url.startsWith('http');
+    if (page.startsWith('http') && !igDirect) {
       _snack(tr('جارٍ فحص الجودات المتاحة…', 'Checking available qualities…'));
       try {
         final r = await LinkExtractor().extract(page);
