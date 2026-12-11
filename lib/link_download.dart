@@ -740,6 +740,58 @@ class LinkExtractor {
     return null;
   }
 
+
+  String? _igCode(Uri u) {
+    final segs = u.pathSegments.where((s) => s.isNotEmpty).toList();
+    for (var i = 0; i < segs.length - 1; i++) {
+      if (const ['p', 'reel', 'reels', 'tv'].contains(segs[i])) return segs[i + 1];
+    }
+    return null;
+  }
+
+  /// بديل عندما يرد API إنستجرام بلا بيانات: نقرأ صفحة التضمين ثم صفحة المنشور ونبحث فيها عن رابط الفيديو.
+  Future<({String page, String? title, List<Quality> options})?> _igFallback(Uri uri, String cookies) async {
+    final code = _igCode(uri);
+    final loggedIn = cookies.contains('sessionid=');
+    final pages = <(String, Map<String, String>)>[
+      if (code != null) ('https://www.instagram.com/p/$code/embed/captioned/', {'User-Agent': _ua, 'Accept-Language': 'en-US,en;q=0.9'}),
+      (uri.toString(), {'User-Agent': _ua, 'Accept-Language': 'en-US,en;q=0.9', if (loggedIn) 'Cookie': cookies}),
+      if (code != null) ('https://www.instagram.com/reel/$code/', {'User-Agent': _ua, 'Accept-Language': 'en-US,en;q=0.9', if (loggedIn) 'Cookie': cookies}),
+    ];
+    final res = <RegExp>[
+      RegExp(r'"video_url":"(https:[^"]+)"'),
+      RegExp(r'"video_versions":\[\{[^\]]*?"url":"(https:[^"]+)"'),
+      RegExp(r'"playable_url(?:_quality_hd)?":"(https:[^"]+)"'),
+      RegExp(r'<meta[^>]+property="og:video(?::secure_url)?"[^>]+content="([^"]+)"'),
+      RegExp(r'(https:[^"\s<>\\]+?\.mp4[^"\s<>\\]*)'),
+    ];
+    for (final (url, headers) in pages) {
+      try {
+        final r = await http.get(Uri.parse(url), headers: headers).timeout(const Duration(seconds: 20));
+        if (r.statusCode != 200) continue;
+        final html = utf8
+            .decode(r.bodyBytes, allowMalformed: true)
+            .replaceAll(r'\"', '"')
+            .replaceAll(r'\/', '/')
+            .replaceAll(r'\u0026', '&')
+            .replaceAll(r'\u0025', '%')
+            .replaceAll('&amp;', '&');
+        for (final re in res) {
+          final m = re.firstMatch(html);
+          if (m == null) continue;
+          final v = m.group(1)!;
+          if (!v.startsWith('http') || v.contains('.jpg')) continue;
+          return (
+            page: uri.toString(),
+            title: 'instagram',
+            options: [(label: tr('الجودة الأصلية', 'Original quality'), url: v, info: 'Instagram', key: '', video: null, audio: null)],
+          );
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   Future<({String page, String? title, List<Quality> options})> _instagram(Uri uri) async {
     final id = _igMediaId(uri);
     if (id == null) {
@@ -791,6 +843,8 @@ class LinkExtractor {
     }
 
     if (data == null) {
+      final fb = await _igFallback(uri, cookies);
+      if (fb != null) return fb;
       if (!loggedIn) throw LoginRequiredException();
       if (needLogin) {
         throw LoginRequiredException(tr('انتهت جلسة إنستجرام أو الحساب لا يملك صلاحية لهذا المنشور. سجّل الدخول من جديد.', 'The Instagram session expired or the account has no access to this post. Log in again.'));
@@ -801,7 +855,11 @@ class LinkExtractor {
 
     final items = data['items'];
     if (items is! List || items.isEmpty || items.first is! Map) {
-      throw TranslateException(tr('لم أجد بيانات لهذا المنشور.', 'No data found for this post.'));
+      // إنستجرام أحيانًا يرد 200 بقائمة فارغة: نجرّب صفحة التضمين وصفحة المنشور نفسها.
+      final fb = await _igFallback(uri, cookies);
+      if (fb != null) return fb;
+      if (!loggedIn) throw LoginRequiredException();
+      throw TranslateException(tr('لم أجد بيانات لهذا المنشور. جرّب تسجيل الدخول من جديد في إنستجرام، أو قد يكون المنشور خاصًا.', 'No data found for this post. Try logging in to Instagram again, or the post may be private.'));
     }
     final item = items.first as Map;
     var versions = item['video_versions'];
