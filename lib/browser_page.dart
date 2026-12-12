@@ -339,8 +339,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     if (ok) _snack(tr('فُتح في تبويب جديد', 'Opened in a new tab'));
   }
 
-  Future<void> _lpSave(String url, String title) async {
-    final added = await SavedList.I.add(url, title: title);
+  Future<void> _lpSave(String url, String title, String thumb) async {
+    final added = await SavedList.I.add(url, title: title, thumb: thumb);
     _snack(added ? tr('أُضيف للقايمة المحفوظة ✓', 'Added to the saved list ✓') : tr('موجود في القايمة بالفعل.', 'Already in the list.'));
   }
 
@@ -361,6 +361,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     final video = '${m['video'] ?? ''}';
     final page = '${m['page'] ?? ''}';
     final title = '${m['title'] ?? ''}'.trim();
+    final thumb = '${m['thumb'] ?? ''}';
     final hasVideo = m['hasVideo'] == true;
     final linkOk = href.startsWith('http');
     final imgOk = img.startsWith('http');
@@ -386,7 +387,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       if (hasVideo) {
         acts.add((Icons.subtitles_rounded, tr('ترجمة هنا (بدون حفظ)', 'Translate here (no save)'), () => _lpVideoJob(tab, vPage, vUrl, title, live: true)));
       }
-      acts.add((Icons.bookmark_add_rounded, tr('إضافة للقايمة المحفوظة', 'Add to saved list'), () => _lpSave(vPage, title)));
+      acts.add((Icons.bookmark_add_rounded, tr('إضافة للقايمة المحفوظة', 'Add to saved list'), () => _lpSave(vPage, hasVideo ? title : '', thumb))); // لو الضغط على رابط: الاسم الحقيقي يُجلب من الرابط نفسه
     }
     if (hasVideo && !linkOk) {
       acts.add((Icons.link_rounded, tr('نسخ رابط الصفحة', 'Copy page link'), () => _lpCopy(page)));

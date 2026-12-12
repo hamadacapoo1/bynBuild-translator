@@ -237,6 +237,39 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  bool _isYtLink(String v) => v.contains('youtube.com') || v.contains('youtu.be');
+
+  /// أقرب جودة لسقف معيّن (الأعلى لحد السقف، وإلا الأدنى المتاحة).
+  Quality _pickAuto(List<Quality> o, int cap) {
+    int q(Quality x) => int.tryParse(RegExp(r'(\d{3,4})p').firstMatch(x.label)?.group(1) ?? '') ?? 0;
+    final withQ = o.where((x) => q(x) > 0).toList()..sort((a, b) => q(b).compareTo(q(a)));
+    if (withQ.isEmpty) return o.first;
+    for (final x in withQ) {
+      if (q(x) <= cap) return x;
+    }
+    return withQ.last;
+  }
+
+  /// يوتيوب: نستخرج الجودات ونختار واحدة تلقائيًا بنفس طريقة المتصفح (اللي بتنجح) بدل التحميل السريع بجودة ثابتة.
+  Future<void> _autoPickYoutube(String url, {required bool forTranslate}) async {
+    try {
+      final r = await _ex.extract(url);
+      if (!mounted || r.options.isEmpty) return;
+      for (final o in r.options) {
+        _optByUrl[o.url] = o;
+        _referers[o.url] = r.page;
+        if (r.title != null) _titles[o.url] = r.title!;
+      }
+      final opt = _pickAuto(r.options, forTranslate ? 720 : 1080);
+      setState(() {
+        _options = r.options;
+        _directCtrl.text = opt.url;
+      });
+    } catch (_) {
+      // نكمل بالتحميل السريع العادي
+    }
+  }
+
   /// forced: 'save' | 'translate' | 'list' (من الأزرار العايمة). back: الرجوع للتطبيق السابق بعد التنفيذ.
   Future<void> _handleIncomingLink(String url, {String? forced, bool back = false}) async {
     if (!mounted) return;
@@ -266,6 +299,11 @@ class _HomePageState extends State<HomePage> {
     }
     await _onLinkChanged(url);
     if (!mounted) return;
+    if (_isYtLink(url)) {
+      _snack(tr('جارٍ تجهيز الفيديو…', 'Preparing the video…'));
+      await _autoPickYoutube(url, forTranslate: act == 'translate');
+      if (!mounted) return;
+    }
     if (back) {
       _snack(tr('بدأ التحميل… هتلاقيه في تبويب التحميلات.', 'Download started… find it in the Downloads tab.'));
       unawaited(_fromLink(saveOnly: act == 'save'));
@@ -290,6 +328,7 @@ class _HomePageState extends State<HomePage> {
           await _moveToBack();
           return;
         }
+        _snack(tr('وصل الرابط: ${Uri.tryParse(url)?.host ?? url}', 'Link received: ${Uri.tryParse(url)?.host ?? url}'));
         final a = '${m['action']}';
         final forced = a == 'list' ? 'list' : (a == 'translate' ? 'translate' : 'save');
         await _handleIncomingLink(url, forced: forced, back: forced != 'translate');
