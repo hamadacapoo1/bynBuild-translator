@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:webview_flutter/webview_flutter.dart' as wv;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import 'instagram.dart';
@@ -42,9 +43,53 @@ bool _isYoutube(Uri u) {
   return h == 'youtu.be' || h.endsWith('youtube.com') || h.endsWith('youtube-nocookie.com');
 }
 
+const _uaDesktop = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+String _shortErr(Object e) {
+  final t = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  return t.length > 120 ? '${t.substring(0, 120)}…' : t;
+}
+
+bool _isIgHost(Uri u) {
+  final h = u.host.toLowerCase();
+  return h == 'instagr.am' || h.endsWith('instagram.com');
+}
+
+/// صفحات تيك توك (وليس سيرفرات الفيديو نفسها).
+bool _isTikTok(Uri u) {
+  final h = u.host.toLowerCase();
+  return h == 'tiktok.com' || h == 'www.tiktok.com' || h == 'm.tiktok.com' || h == 'vm.tiktok.com' || h == 'vt.tiktok.com' || h == 'lite.tiktok.com';
+}
+
+/// صفحات فيسبوك (وليس سيرفرات الفيديو fbcdn).
+bool _isFacebook(Uri u) {
+  final h = u.host.toLowerCase();
+  return h == 'fb.watch' || h == 'fb.com' || h.endsWith('.fb.com') || h == 'facebook.com' || h.endsWith('.facebook.com');
+}
+
 /// يحمّل الفيديو من رابط (يوتيوب أو رابط مباشر لملف فيديو) إلى مجلد الكاش.
 /// يرجع null إذا أُلغي التحميل.
 class LinkDownloader {
+  // كوكيز مواقع تحتاجها سيرفرات الفيديو (تيك توك يرفض التحميل بدون كوكيز الصفحة)
+  static final Map<String, String> _siteCookies = {};
+
+  static void rememberCookies(String site, String cookie) {
+    if (cookie.trim().isNotEmpty) _siteCookies[site] = cookie.trim();
+  }
+
+  /// يحدد الموقع من رابط الصفحة أو رابط الفيديو، ويحفظ الكوكيز المناسبة له.
+  static void rememberCookiesForUrl(String url, String cookie) {
+    final h = (Uri.tryParse(url)?.host ?? '').toLowerCase();
+    if (h.contains('tiktok')) rememberCookies('tiktok', cookie);
+  }
+
+  static String? _cookieFor(Uri u) {
+    final h = u.host.toLowerCase();
+    if (RegExp(r'(tiktok|byteoversea|ibyteimg|ibytedtos|bytedance|musical\.ly|ttwstatic)').hasMatch(h)) return _siteCookies['tiktok'];
+    return null;
+  }
+
   Future<Downloaded?> download(
     String raw, {
     required void Function(double? progress) onProgress,
@@ -60,6 +105,20 @@ class LinkDownloader {
     }
     final dir = await getTemporaryDirectory();
     try {
+      // رابط صفحة تيك توك/فيسبوك (وليس ملفًا): نستخرج الفيديو منها أولًا
+      if (referer == null && (_isTikTok(uri) || _isFacebook(uri) || _isIgHost(uri))) {
+        final ex = await LinkExtractor().extract(text);
+        if (ex.options.isEmpty) {
+          throw TranslateException(tr('لم أجد فيديو في هذا الرابط.', 'No video found in this link.'));
+        }
+        return await download(
+          ex.options.first.url,
+          onProgress: onProgress,
+          cancelled: cancelled,
+          referer: ex.page,
+          nameHint: nameHint ?? ex.title,
+        );
+      }
       if (_isYoutube(uri)) return await _youtube(text, dir, onProgress, cancelled);
       return await _direct(uri, dir, onProgress, cancelled, referer, nameHint);
     } on SocketException {
@@ -113,6 +172,11 @@ class LinkDownloader {
       }
       final req = http.Request('GET', uri)..headers['User-Agent'] = _ua;
       if (referer != null && referer.isNotEmpty) req.headers['Referer'] = referer;
+      final ck = _cookieFor(uri);
+      if (ck != null) {
+        req.headers['Cookie'] = ck;
+        req.headers.putIfAbsent('Referer', () => 'https://www.tiktok.com/');
+      }
       final resp = await client.send(req).timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
         throw TranslateException(tr('تعذّر تحميل الرابط (رمز ${resp.statusCode}). تأكد أنه رابط مباشر لملف فيديو.', 'Could not download the link (code ${resp.statusCode}). Make sure it is a direct link to a video file.'));
@@ -514,9 +578,9 @@ class LinkExtractor {
       .replaceAll(RegExp(r'\d{3,5}x\d{3,4}'), 'Q')
       .replaceAll(RegExp(r'[_\-/](144|240|360|480|720|1080|1440|2160)(?=[_\-./?])'), '/Q');
 
-  Future<String> _get(Uri u, {String? referer}) async {
+  Future<String> _get(Uri u, {String? referer, String? ua}) async {
     final r = await http.get(u, headers: {
-      'User-Agent': _ua,
+      'User-Agent': ua ?? _ua,
       'Accept-Language': 'en-US,en;q=0.8,ar;q=0.6',
       if (referer != null) 'Referer': referer,
     }).timeout(const Duration(seconds: 20));
@@ -528,6 +592,7 @@ class LinkExtractor {
         .replaceAll(r'\/', '/')
         .replaceAll(r'\u002F', '/')
         .replaceAll(r'\u0026', '&')
+        .replaceAll(r'\u0025', '%')
         .replaceAll('&amp;', '&');
   }
 
@@ -749,10 +814,89 @@ class LinkExtractor {
     return null;
   }
 
+
+  /// أقوى طريقة لإنستجرام: صفحة ويب مخفية بنفس جلسة تسجيل الدخول تجلب بيانات المنشور من نفس نطاق إنستجرام
+  /// (مثل المتصفح تمامًا)، فلا يميّز إنستجرام بينها وبين طلب عادي.
+  Future<String?> _igViaWebView(String code) async {
+    final done = Completer<String?>();
+    wv.WebViewController? ctrl;
+    try {
+      final js = r"""
+(function () {
+  function done(u) { try { IGF.postMessage(u || ''); } catch (e) {} }
+  function pick(j) {
+    var it = j && j.items && j.items[0];
+    if (!it) return '';
+    var vv = it.video_versions;
+    if ((!vv || !vv.length) && it.carousel_media) {
+      for (var i = 0; i < it.carousel_media.length; i++) {
+        var cv = it.carousel_media[i].video_versions;
+        if (cv && cv.length) { vv = cv; break; }
+      }
+    }
+    return (vv && vv.length && vv[0].url) ? vv[0].url : '';
+  }
+  try {
+    var code = '__CODE__';
+    if (code.length > 28) code = code.substring(0, code.length - 28);
+    var a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    var id = BigInt(0), b = BigInt(64);
+    for (var i = 0; i < code.length; i++) {
+      var k = a.indexOf(code.charAt(i));
+      if (k < 0) { done(''); return; }
+      id = id * b + BigInt(k);
+    }
+    var csrf = (document.cookie.match(/csrftoken=([^;]+)/) || [])[1] || '';
+    var h = { 'X-IG-App-ID': '936619743392459', 'X-ASBD-ID': '129477', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRFToken': csrf };
+    fetch('/api/v1/media/' + id.toString() + '/info/', { credentials: 'include', headers: h })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { done(pick(j)); })
+      .catch(function () { done(''); });
+  } catch (e) { done(''); }
+})();
+""".replaceAll('__CODE__', code);
+      var started = false;
+      final c = wv.WebViewController();
+      ctrl = c;
+      await c.setJavaScriptMode(wv.JavaScriptMode.unrestricted);
+      await c.setUserAgent(_ua);
+      await c.addJavaScriptChannel('IGF', onMessageReceived: (m) {
+        if (!done.isCompleted) done.complete(m.message.isEmpty ? null : m.message);
+      });
+      await c.setNavigationDelegate(wv.NavigationDelegate(
+        onPageFinished: (u) {
+          if (started) return;
+          started = true;
+          c.runJavaScript(js).catchError((_) {
+            if (!done.isCompleted) done.complete(null);
+          });
+        },
+        onWebResourceError: (e) {
+          if (!started && !done.isCompleted) done.complete(null);
+        },
+      ));
+      await c.loadRequest(Uri.parse('https://www.instagram.com/robots.txt'));
+      return await done.future.timeout(const Duration(seconds: 25), onTimeout: () => null);
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        await ctrl?.loadRequest(Uri.parse('about:blank'));
+      } catch (_) {}
+    }
+  }
+
   /// بديل عندما يرد API إنستجرام بلا بيانات: نقرأ صفحة التضمين ثم صفحة المنشور ونبحث فيها عن رابط الفيديو.
   Future<({String page, String? title, List<Quality> options})?> _igFallback(Uri uri, String cookies) async {
     final code = _igCode(uri);
     final loggedIn = cookies.contains('sessionid=');
+    ({String page, String? title, List<Quality> options})? viaWeb(String? u) => (u == null || !u.startsWith('http'))
+        ? null
+        : (page: uri.toString(), title: 'instagram', options: [(label: tr('الجودة الأصلية', 'Original quality'), url: u, info: 'Instagram', key: '', video: null, audio: null)]);
+    if (loggedIn && code != null) {
+      final r = viaWeb(await _igViaWebView(code));
+      if (r != null) return r;
+    }
     final pages = <(String, Map<String, String>)>[
       if (code != null) ('https://www.instagram.com/p/$code/embed/captioned/', {'User-Agent': _ua, 'Accept-Language': 'en-US,en;q=0.9'}),
       (uri.toString(), {'User-Agent': _ua, 'Accept-Language': 'en-US,en;q=0.9', if (loggedIn) 'Cookie': cookies}),
@@ -903,6 +1047,225 @@ class LinkExtractor {
     return (page: uri.toString(), title: title ?? 'instagram', options: [for (final h in hs) byH[h]!]);
   }
 
+
+  // ───────────────────────── تيك توك ─────────────────────────
+
+  static final _ttJson = RegExp(r'<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', dotAll: true);
+  static final _ttSigi = RegExp(r'<script[^>]+id="SIGI_STATE"[^>]*>(.*?)</script>', dotAll: true);
+
+  /// يتتبّع التحويلات يدويًا (روابط vm.tiktok.com و fb.watch و /share/ تحوّل لصفحة الفيديو الحقيقية).
+  Future<Uri> _resolveRedirects(Uri u) async {
+    var cur = u;
+    final c = http.Client();
+    try {
+      for (var i = 0; i < 6; i++) {
+        final req = http.Request('GET', cur)
+          ..followRedirects = false
+          ..headers['User-Agent'] = _uaDesktop
+          ..headers['Accept-Language'] = 'en-US,en;q=0.9';
+        final r = await c.send(req).timeout(const Duration(seconds: 15));
+        final loc = r.headers['location'];
+        try {
+          await r.stream.drain<void>();
+        } catch (_) {}
+        if (r.statusCode >= 300 && r.statusCode < 400 && loc != null && loc.isNotEmpty) {
+          cur = cur.resolve(loc);
+          continue;
+        }
+        break;
+      }
+    } catch (_) {
+      // نكتفي بآخر رابط وصلنا له
+    } finally {
+      c.close();
+    }
+    return cur;
+  }
+
+  String _cookieString(String? raw) {
+    if (raw == null || raw.isEmpty) return '';
+    final out = <String>[];
+    for (final p in raw.split(RegExp(r',(?=\s*[A-Za-z0-9_\-\.]+=)'))) {
+      final nv = p.split(';').first.trim();
+      if (nv.contains('=')) out.add(nv);
+    }
+    return out.join('; ');
+  }
+
+  ({String page, String? title, List<Quality> options})? _parseTiktok(String html, String page) {
+    Map? item;
+    final m = _ttJson.firstMatch(html);
+    if (m != null) {
+      try {
+        final j = jsonDecode(m.group(1)!) as Map;
+        final det = (j['__DEFAULT_SCOPE__'] as Map?)?['webapp.video-detail'] as Map?;
+        item = (det?['itemInfo'] as Map?)?['itemStruct'] as Map?;
+      } catch (_) {}
+    }
+    if (item == null) {
+      final s2 = _ttSigi.firstMatch(html);
+      if (s2 != null) {
+        try {
+          final j = jsonDecode(s2.group(1)!) as Map;
+          final mod = j['ItemModule'];
+          if (mod is Map && mod.isNotEmpty) item = mod.values.first as Map?;
+        } catch (_) {}
+      }
+    }
+    final video = item?['video'];
+    if (item == null || video is! Map) return null;
+
+    final opts = <String, String>{};
+    final infos = video['bitrateInfo'];
+    if (infos is List) {
+      final list = infos.whereType<Map>().toList()
+        ..sort((a, b) => ((b['Bitrate'] as num?) ?? 0).compareTo((a['Bitrate'] as num?) ?? 0));
+      for (final b in list) {
+        final pa = b['PlayAddr'];
+        if (pa is! Map) continue;
+        final urls = pa['UrlList'];
+        if (urls is! List || urls.isEmpty) continue;
+        final w = (pa['Width'] as num?)?.toInt() ?? 0;
+        final h = (pa['Height'] as num?)?.toInt() ?? 0;
+        var side = (w > 0 && h > 0) ? (w < h ? w : h) : h;
+        if (side == 0) side = int.tryParse(RegExp(r'_(\d{3,4})_').firstMatch('${b['GearName']}')?.group(1) ?? '') ?? 0;
+        opts.putIfAbsent(side > 0 ? '${side}p' : 'HD', () => '${urls.first}');
+      }
+    }
+    if (opts.isEmpty) {
+      final play = '${video['playAddr'] ?? ''}';
+      final dl = '${video['downloadAddr'] ?? ''}';
+      if (play.startsWith('http')) {
+        opts[tr('الأصلية', 'Original')] = play;
+      } else if (dl.startsWith('http')) {
+        opts[tr('الأصلية', 'Original')] = dl;
+      }
+    }
+    if (opts.isEmpty) return null;
+    var title = '${item['desc'] ?? ''}'.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final who = '${(item['author'] is Map ? (item['author'] as Map)['uniqueId'] : '') ?? ''}';
+    if (title.isEmpty) title = 'TikTok';
+    if (who.isNotEmpty) title = '$who - $title';
+    if (title.length > 80) title = title.substring(0, 80);
+    return (
+      page: page,
+      title: title,
+      options: [for (final e in opts.entries) (label: e.key, url: e.value, info: 'TikTok', key: '', video: null, audio: null)],
+    );
+  }
+
+  /// خدمة خارجية (tikwm.com) كاحتياط لو صفحة تيك توك رفضت الطلب (كابتشا أو حظر).
+  Future<({String page, String? title, List<Quality> options})?> _tiktokApi(Uri uri) async {
+    final r = await http
+        .get(Uri.parse('https://www.tikwm.com/api/?hd=1&url=${Uri.encodeComponent(uri.toString())}'), headers: {'User-Agent': _uaDesktop})
+        .timeout(const Duration(seconds: 25));
+    if (r.statusCode != 200) return null;
+    final j = jsonDecode(utf8.decode(r.bodyBytes, allowMalformed: true));
+    if (j is! Map || j['code'] != 0 || j['data'] is! Map) return null;
+    final d = j['data'] as Map;
+    String abs(Object? u) {
+      final t = '${u ?? ''}';
+      if (t.isEmpty) return '';
+      return t.startsWith('http') ? t : 'https://www.tikwm.com$t';
+    }
+
+    final hd = abs(d['hdplay']);
+    final sd = abs(d['play']);
+    if (hd.isEmpty && sd.isEmpty) return null;
+    var title = '${d['title'] ?? ''}'.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (title.isEmpty) title = 'TikTok';
+    if (title.length > 80) title = title.substring(0, 80);
+    return (
+      page: uri.toString(),
+      title: title,
+      options: [
+        if (hd.isNotEmpty) (label: 'HD', url: hd, info: 'TikTok', key: '', video: null, audio: null),
+        if (sd.isNotEmpty && sd != hd) (label: 'SD', url: sd, info: 'TikTok', key: '', video: null, audio: null),
+      ],
+    );
+  }
+
+  Future<({String page, String? title, List<Quality> options})> _tiktok(Uri uri) async {
+    final errs = <String>[];
+    try {
+      final page = await _resolveRedirects(uri);
+      final r = await http.get(page, headers: {
+        'User-Agent': _uaDesktop,
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Referer': 'https://www.tiktok.com/',
+      }).timeout(const Duration(seconds: 20));
+      if (r.statusCode == 200) {
+        final res = _parseTiktok(utf8.decode(r.bodyBytes, allowMalformed: true), page.toString());
+        if (res != null) {
+          LinkDownloader.rememberCookies('tiktok', _cookieString(r.headers['set-cookie']));
+          return res;
+        }
+        errs.add('page: no data');
+      } else {
+        errs.add('page: ${r.statusCode}');
+      }
+    } on SocketException {
+      throw TranslateException(_noNet);
+    } on http.ClientException {
+      throw TranslateException(_noNet);
+    } catch (e) {
+      errs.add('page: ${_shortErr(e)}');
+    }
+    try {
+      final api = await _tiktokApi(uri);
+      if (api != null) return api;
+      errs.add('api: no data');
+    } catch (e) {
+      errs.add('api: ${_shortErr(e)}');
+    }
+    throw TranslateException(tr(
+        'تعذّر استخراج فيديو تيك توك (قد يكون خاصًا أو محذوفًا أو تيك توك رفض الطلب).\n${errs.join('\n')}',
+        'Could not extract the TikTok video (it may be private, deleted, or TikTok refused the request).\n${errs.join('\n')}'));
+  }
+
+  // ───────────────────────── فيسبوك ─────────────────────────
+
+  static final _fbHd = RegExp(r'"(?:browser_native_hd_url|playable_url_quality_hd|hd_src_no_ratelimit|hd_src)":"(https:[^"]+)"');
+  static final _fbSd = RegExp(r'"(?:browser_native_sd_url|playable_url|sd_src_no_ratelimit|sd_src)":"(https:[^"]+)"');
+  static final _fbProg = RegExp(r'"progressive_url":"(https:[^"]+)"[\s\S]{0,260}?"quality":"(HD|SD)"');
+
+  Future<({String page, String? title, List<Quality> options})?> _facebook(Uri uri) async {
+    var page = uri;
+    try {
+      if (uri.host.toLowerCase() == 'fb.watch' || uri.path.contains('/share/')) page = await _resolveRedirects(uri);
+    } catch (_) {}
+    final targets = <Uri>[page];
+    if (page.host.toLowerCase() != 'm.facebook.com' && page.host.toLowerCase().endsWith('facebook.com')) {
+      targets.add(page.replace(host: 'm.facebook.com'));
+    }
+    for (final t in targets) {
+      try {
+        final html = await _get(t, ua: _uaDesktop);
+        String? hd = _fbHd.firstMatch(html)?.group(1);
+        String? sd = _fbSd.firstMatch(html)?.group(1);
+        for (final m in _fbProg.allMatches(html)) {
+          if (m.group(2) == 'HD') hd ??= m.group(1);
+          if (m.group(2) == 'SD') sd ??= m.group(1);
+        }
+        if (hd == null && sd == null) continue;
+        var title = _titleOf(html) ?? 'Facebook';
+        title = title.replaceAll(RegExp(r'\s*\|\s*Facebook\s*$'), '').trim();
+        if (title.isEmpty) title = 'Facebook';
+        return (
+          page: page.toString(),
+          title: title,
+          options: [
+            if (hd != null) (label: 'HD', url: hd, info: 'Facebook', key: '', video: null, audio: null),
+            if (sd != null && sd != hd) (label: 'SD', url: sd, info: 'Facebook', key: '', video: null, audio: null),
+          ],
+        );
+      } catch (_) {
+        continue;
+      }
+    }
+    return null;
+  }
+
   Future<({String page, String? title, List<Quality> options})> extract(String raw) async {
     var text = raw.trim();
     if (!text.contains('://')) text = 'https://$text';
@@ -912,6 +1275,11 @@ class LinkExtractor {
     }
     if (_isYoutube(uri)) return _youtube(text);
     if (_isInstagram(uri)) return _instagram(uri);
+    if (_isTikTok(uri)) return _tiktok(uri);
+    if (_isFacebook(uri)) {
+      final fb = await _facebook(uri);
+      if (fb != null) return fb;
+    }
 
     final found = <String, _Cand>{};
     final hls = <String>{};
@@ -935,6 +1303,11 @@ class LinkExtractor {
       throw TranslateException(_noNet);
     } on TimeoutException {
       throw TranslateException(tr('انتهت مهلة فتح الصفحة.', 'Opening the page timed out.'));
+    }
+    if (found.isEmpty && _isFacebook(uri)) {
+      throw TranslateException(tr(
+          'ما قدرتش أستخرج فيديو فيسبوك. غالبًا الفيديو خاص أو محتاج تسجيل دخول. افتحه من المتصفح الداخلي وسجّل دخولك واستخدم الأزرار تحت الفيديو.',
+          'Could not extract the Facebook video. It is probably private or needs login. Open it in the in-app browser, log in and use the buttons under the video.'));
     }
     if (found.isEmpty) {
       throw TranslateException(hls.isNotEmpty

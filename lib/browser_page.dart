@@ -440,6 +440,13 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     tab.controller.runJavaScript("window.__vtState&&window.__vtState('$s')").catchError((_) {});
   }
 
+  /// إنستجرام/فيسبوك: لو الزر لقي الرابط المباشر من جوه الصفحة (بجلسة المستخدم) نستخدمه ونتجاوز الاستخراج الخارجي.
+  bool _pageDirect(String page, String url) {
+    if (!url.startsWith('http')) return false;
+    final h = (Uri.tryParse(page)?.host ?? '').toLowerCase();
+    return h.endsWith('instagram.com') || h.endsWith('facebook.com') || h == 'fb.watch' || h.endsWith('.fb.com');
+  }
+
   void _onVt(_Tab tab, String raw) {
     Map<String, dynamic> m;
     try {
@@ -451,6 +458,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     final live = m['live'] == true;
     final page = '${m['page'] ?? ''}';
     final url = '${m['url'] ?? ''}';
+    final ck = '${m['cookie'] ?? ''}';
+    if (ck.isNotEmpty) LinkDownloader.rememberCookiesForUrl(page.isNotEmpty ? page : url, ck); // تيك توك يحتاج كوكيز الصفحة لتحميل الفيديو
     if (!page.startsWith('http') && !url.startsWith('http')) {
       _vtState(tab, live ? 'lerr' : (saveOnly ? 'derr' : 'err'));
       _snack(saveOnly ? tr('الصفحة دي مش مدعومة للتحميل.', 'This page is not supported for download.') : tr('الصفحة دي مش مدعومة للترجمة.', 'This page is not supported for translation.'));
@@ -515,7 +524,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       pct(0);
       void dlProg(double? p) => pct(p == null ? 0 : (p * 30).round());
       Downloaded? r;
-      if (j.page.startsWith('http') && !(j.page.contains('instagram.com') && j.url.startsWith('http'))) {
+      if (j.page.startsWith('http') && !_pageDirect(j.page, j.url)) {
         try {
           final ex = await LinkExtractor().extract(j.page);
           if (ex.options.isNotEmpty) r = await _vtGetQuality(dl, j, _vtLowest(ex.options), dlProg);
@@ -576,7 +585,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     Quality? chosen;
     var exTitle = '';
     String? exPage;
-    final igDirect = page.contains('instagram.com') && url.startsWith('http');
+    final igDirect = _pageDirect(page, url);
     if (page.startsWith('http') && !igDirect) {
       _snack(tr('جارٍ فحص الجودات المتاحة…', 'Checking available qualities…'));
       try {

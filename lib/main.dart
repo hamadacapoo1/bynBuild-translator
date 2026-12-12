@@ -407,6 +407,10 @@ class _HomePageState extends State<HomePage> {
 
   bool _looksIg(String v) => v.contains('instagram.com') || v.contains('instagr.am');
 
+  /// مواقع لازم نستخرج منها الرابط المباشر قبل التحميل (الرابط نفسه صفحة وليس ملف فيديو).
+  bool _needsExtract(String v) =>
+      _looksIg(v) || v.contains('tiktok.com') || v.contains('facebook.com') || v.contains('fb.watch') || RegExp(r'(^|//)(www\.|m\.)?fb\.com/').hasMatch(v);
+
   // رابط إنستجرام كامل (فيه مسار بعد الدومين) وليس مجرد كلمة instagram.com
   bool _fullIgLink(String v) => RegExp(r'(instagram\.com|instagr\.am)/\S+', caseSensitive: false).hasMatch(v);
 
@@ -486,8 +490,8 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _fromLink({bool saveOnly = false, bool toQueue = false}) async {
     var direct = _directCtrl.text.trim();
-    if (direct.isEmpty && _looksIg(_linkCtrl.text)) {
-      // رابط إنستجرام: نستخرج الرابط المباشر أولًا (وقد يطلب تسجيل الدخول)
+    if (direct.isEmpty && _needsExtract(_linkCtrl.text)) {
+      // رابط إنستجرام/تيك توك/فيسبوك: نستخرج الرابط المباشر أولًا (وقد يطلب تسجيل الدخول)
       await _extract();
       if (!mounted) return;
       direct = _directCtrl.text.trim();

@@ -174,6 +174,24 @@ const _kVtJsRaw = r'''
     } catch (e) {}
     return '';
   }
+  // فيسبوك: الفيديو بيتشغّل من blob، فنقرأ رابط الملف من بيانات الصفحة نفسها (بجلسة المستخدم).
+  function isFb() { return /(^|\.)(facebook\.com|fb\.watch|fb\.com)$/i.test(location.hostname); }
+  function isTt() { return /(^|\.)tiktok\.com$/i.test(location.hostname); }
+  function fbDom() {
+    try {
+      var h = document.documentElement.innerHTML.replace(/\\\//g, '/').replace(/\\u0026/g, '&').replace(/\\u0025/g, '%').replace(/&amp;/g, '&');
+      var res = [
+        /"browser_native_hd_url":"(https:[^"]+)"/, /"playable_url_quality_hd":"(https:[^"]+)"/,
+        /"browser_native_sd_url":"(https:[^"]+)"/, /"playable_url":"(https:[^"]+)"/,
+        /"progressive_url":"(https:[^"]+)"/, /"hd_src":"(https:[^"]+)"/, /"sd_src":"(https:[^"]+)"/
+      ];
+      for (var i = 0; i < res.length; i++) {
+        var m = res[i].exec(h);
+        if (m && m[1]) return m[1];
+      }
+    } catch (e) {}
+    return '';
+  }
   function igResolve(cb) {
     var done = false;
     function fin(u) { if (done) return; done = true; cb(u || ''); }
@@ -208,7 +226,8 @@ const _kVtJsRaw = r'''
       try {
         VT.postMessage(JSON.stringify({
           page: location.href, url: u, title: document.title || '', blob: blob,
-          dl: mode === 'dl', live: mode === 'live'
+          dl: mode === 'dl', live: mode === 'live',
+          cookie: isTt() ? (document.cookie || '') : ''
         }));
       } catch (e) {
         window.__vtState(mode === 'dl' ? 'derr' : (mode === 'live' ? 'lerr' : 'err'));
@@ -216,6 +235,9 @@ const _kVtJsRaw = r'''
     }
     if (isIg() && !isHttp(url)) {
       igResolve(function (u) { send(isHttp(u) ? u : url); });
+    } else if (isFb() && !isHttp(url)) {
+      var fu = fbDom();
+      send(isHttp(fu) ? fu : url);
     } else {
       send(url);
     }
